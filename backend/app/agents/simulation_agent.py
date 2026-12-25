@@ -165,6 +165,7 @@ class SimulationAgent:
       behavior_prompt=behavior_prompt,
       max_steps=self.max_steps,
       on_step=on_step,
+      run_id=agent_run.id,
     )
     return success
 

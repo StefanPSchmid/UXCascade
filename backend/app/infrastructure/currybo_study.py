@@ -1,0 +1,261 @@
+"""Read-only CurryBO evidence and browser tools scoped to one study session."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+import asyncpg
+from dotenv import dotenv_values
+from pydantic import BaseModel, ConfigDict
+
+from app.domain.services.currybo_lab import CurryBOLab
+from app.domain.services.currybo_progress import CampaignProgress, SavedRun
+from app.infrastructure.currybo_login import ENV_FILE, LOCAL_HOME, START_PAGES
+
+if TYPE_CHECKING:
+  from browser_use import BrowserSession, Tools
+
+
+class StudyError(RuntimeError):
+  """Safe to display on the researcher's console."""
+
+
+def database_url() -> str:
+  source = dotenv_values(ENV_FILE, interpolate=False).get("DATABASE_URL")
+  if source:
+    url = urlsplit(source)
+    if (
+      url.scheme in {"postgresql", "postgres"}
+      and url.hostname in {"localhost", "127.0.0.1", "::1"}
+      and url.port == 5433
+      and url.path == "/currybo"
+    ):
+      return url._replace(query="", fragment="").geturl()
+  raise StudyError(
+    "Expected the local CurryBO database on port 5433 in currybo-webapp/.env.local"
+  )
+
+
+def check_study_mode(start_url: str = LOCAL_HOME) -> None:
+  if start_url not in START_PAGES:
+    raise StudyError("Invalid local study URL")
+  database_url()
+  client = HTTPConnection("localhost", urlsplit(start_url).port, timeout=30)
+  try:
+    client.request("HEAD", "/datasets/denmark_full.csv")
+    response = client.getresponse()
+    if response.status == 404 and response.getheader("X-CurryBO-Study") == "restricted":
+      return
+  except (OSError, HTTPException):
+    pass
+  finally:
+    client.close()
+  raise StudyError(
+    f"Study downloads must be blocked. Use npm run dev:study for {start_url}."
+  )
+
+
+ROLES = {
+  "Catalyst": ("CONDITION", "SMILES"),
+  "Imine": ("SUBSTRATE", "SMILES"),
+  "Thiol": ("SUBSTRATE", "SMILES"),
+  "Delta_Delta_G": ("TARGET", "SCALAR"),
+}
+RUNS = """
+SELECT r.id, r."parentId" AS parent_id, r.options, r.measurements, r.objectives,
+       r.results, (SELECT COALESCE(json_agg(json_build_object(
+       'id', col.id, 'name', col.name, 'columnType', col."columnType",
+       'dataType', col."dataType")), '[]'::json)
+       FROM "Column" col WHERE col."runId" = r.id) AS columns
+FROM "Run" r JOIN "Campaign" c ON r."campaignId" = c.id
+WHERE c.email = $1 AND c.id = $2 ORDER BY r.id
+"""
+
+
+def saved_run(row) -> SavedRun:
+  """Resolve per-run column IDs. A half-saved campaign grants no lab access."""
+  invalid = SavedRun(row["id"], row["parent_id"], {}, [], [], False)
+  try:
+    columns = json.loads(row["columns"])
+    names = {col["id"]: col["name"] for col in columns}
+    roles = {col["name"]: (col["columnType"], col["dataType"]) for col in columns}
+    if len(columns) != len(ROLES) or roles != ROLES:
+      return invalid
+
+    def table(field: str) -> dict[str, list[str]]:
+      cells = json.loads(row[field])
+      result = {names[c["columnId"]]: c["values"] for c in cells}
+      if len(result) != len(cells) or any(
+        not isinstance(v, list) for v in result.values()
+      ):
+        raise ValueError("Incomplete columns")
+      return result
+
+    options = table("options")
+    data = table("measurements")
+    if data.keys() != ROLES.keys():
+      return invalid
+    measurements = [
+      dict(zip(data, values)) for values in zip(*data.values(), strict=True)
+    ]
+    (objective,) = json.loads(row["objectives"])
+    params = {p["option"]: p["value"] for p in objective["params"]}
+    valid = (
+      names[objective["columnId"]] == "Delta_Delta_G"
+      and params.get("maximize", True) is True
+    )
+    results = json.loads(row["results"])
+    points = [entry["point"] for entry in results.get("next_points", [])]
+    return SavedRun(
+      row["id"],
+      row["parent_id"],
+      options,
+      measurements,
+      points,
+      valid,
+      results.get("estimated_current_optimum"),
+    )
+  except (ValueError, KeyError, TypeError, AttributeError):
+    return invalid
+
+
+async def read_campaign(email: str, campaign: int) -> list[SavedRun]:
+  if not re.fullmatch(r"uxagent[0-9]{12}@test\.local", email):
+    raise StudyError("Missing verified test identity")
+  try:
+    connection = await asyncpg.connect(
+      database_url(),
+      timeout=5,
+      command_timeout=5,
+      server_settings={"default_transaction_read_only": "on"},
+    )
+    try:
+      rows = await connection.fetch(RUNS, email, campaign)
+      return [saved_run(row) for row in rows]
+    finally:
+      await connection.close()
+  except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
+    raise StudyError("Could not read the local CurryBO campaign") from exc
+
+
+class Reaction(BaseModel):
+  model_config = ConfigDict(extra="forbid")
+  catalyst: str
+  imine: str
+  thiol: str
+
+
+@dataclass(frozen=True)
+class Study:
+  lab: CurryBOLab
+  update: str
+  imines: Path
+  directory: Path
+  start_url: str = LOCAL_HOME
+
+
+class StudySession:
+  """Keep every account's pending measurements and material release independent."""
+
+  def __init__(self, study: Study, run_id: str, materials: dict[str, Path]):
+    self.study = study
+    self.path = study.directory / f"{run_id}.progress.json"
+    self.materials = materials
+    self.progress = CampaignProgress(study.lab)
+    self.email = ""
+    self.completion_steps: list[int] = []
+    self.release_step: int | None = None
+    self.first_campaign_step: int | None = None
+    self.observations: list[dict] = []
+
+  async def _campaign(self, session: BrowserSession) -> int | None:
+    url = urlsplit(await session.get_current_page_url())
+    match = re.fullmatch(r"/(?:de|en)/campaigns/([0-9]{1,10})/?", url.path)
+    if (
+      url.scheme == "http"
+      and url.netloc == urlsplit(self.study.start_url).netloc
+      and match
+    ):
+      number = int(match[1])
+      if 0 < number <= 2147483647:
+        return number
+    return None
+
+  def register(self, tools: Tools) -> None:
+    @tools.action(
+      "Get the simulated lab result for one recommended experiment. Supply the three SMILES exactly as shown.",
+      param_model=Reaction,
+    )
+    async def measure_reaction(params: Reaction, browser_session):
+      campaign = await self._campaign(browser_session)
+      if campaign is None:
+        return "Open the campaign to request a measurement."
+      try:
+        runs = await read_campaign(self.email, campaign)
+        value = self.progress.measure(
+          campaign,
+          runs,
+          {
+            "Catalyst": params.catalyst,
+            "Imine": params.imine,
+            "Thiol": params.thiol,
+          },
+        )
+      except ValueError:
+        return "No matching experiment in the active recommendation batch."
+      except StudyError:
+        return "The simulated laboratory is unavailable."
+      return f"Delta_Delta_G = {value}"
+
+  async def refresh(self, session: BrowserSession, step: int) -> str | None:
+    """Observe after the browser action. Return the scope update exactly once."""
+    current = self.progress
+    campaign = await self._campaign(session)
+    if campaign is not None:
+      runs = await read_campaign(self.email, campaign)
+      if runs and self.first_campaign_step is None:
+        self.first_campaign_step = step
+      current.observe(campaign, runs)
+    if current.rounds > len(self.completion_steps):
+      self.completion_steps.append(step)
+    update = None
+    if current.rounds >= 3 and self.release_step is None:
+      self.release_step = step
+      file = self.study.imines
+      self.materials[file.name] = file
+      update = f"{self.study.update}\nNew study file: {file.name}"
+    pending = current.pending
+    evidence = {
+      "campaign_id": campaign,
+      "status": current.status,
+      "verified_rounds": current.rounds,
+      "pending_child": pending.child if pending else None,
+      "requested": len(pending.requested) if pending else 0,
+      "saved": pending.saved if pending else 0,
+    }
+    if not self.observations or self.observations[-1]["evidence"] != evidence:
+      self.observations.append({"step": step, "evidence": evidence})
+    report = {
+      "campaign_id": current.campaign_id,
+      "first_campaign_step": self.first_campaign_step,
+      "verified_rounds": current.rounds,
+      "batches": [
+        {"parent": b.parent, "child": b.child, "verified_step": s}
+        for b, s in zip(current.completed, self.completion_steps, strict=True)
+      ],
+      "release_step": self.release_step,
+      "expanded": current.expanded,
+      "latest_estimate": current.estimate,
+      "interpretation_requires_review": True,
+      "observations": self.observations,
+    }
+    temp = self.path.with_suffix(".tmp")
+    temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    temp.replace(self.path)
+    return update

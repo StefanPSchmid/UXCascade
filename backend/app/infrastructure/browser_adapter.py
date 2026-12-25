@@ -15,7 +15,15 @@ from ollama import AsyncClient
 from app.agents.ports import BrowserPort, StepData
 from app.core.config import settings
 from app.domain.value_objects.persona import Persona
+from app.infrastructure.currybo_study import Study, StudySession
 from app.infrastructure.storage_service import get_storage_service
+from app.infrastructure.study_materials import (
+  EntryMode,
+  clipboard_script,
+  instructions,
+  origin_for,
+  register_material_tools,
+)
 
 if TYPE_CHECKING:
   from browser_use.agent.views import AgentOutput
@@ -69,13 +77,21 @@ class BrowserUseAdapter(BrowserPort):
     simulation_llm: BaseChatModel | None = None,
     allowed_host: str | None = None,
     observation_only: bool = False,
-    prepare_session: Callable[[browser_use.BrowserSession], Awaitable[None]]
+    materials: dict[str, Path] | None = None,
+    entry_mode: EntryMode = "choice",
+    study: Study | None = None,
+    prepare_session: Callable[[browser_use.BrowserSession], Awaitable[str | None]]
     | None = None,
   ) -> None:
     self._simulation_llm = simulation_llm
     self._allowed_host = allowed_host
     self._observation_only = observation_only
     self._prepare_session = prepare_session
+    self._study = study
+    self._materials = materials or {}
+    self._entry_mode = entry_mode
+    if observation_only and materials:
+      raise ValueError("Study inputs require interactive mode")
 
   @staticmethod
   def _browser_profile() -> browser_use.BrowserProfile:
@@ -156,6 +172,7 @@ class BrowserUseAdapter(BrowserPort):
     behavior_prompt: str,
     max_steps: int,
     on_step: Callable[[StepData], Awaitable[None]],
+    run_id: str | None = None,
   ) -> bool:
     """
     Run a simulation using the browser-use Agent.
@@ -167,6 +184,15 @@ class BrowserUseAdapter(BrowserPort):
 
     pending: StepData | None = None
     step_count = 0
+    materials = self._materials.copy()
+    if materials:
+      task += "\n\n" + instructions(materials, self._entry_mode)
+    study = None
+    if self._study:
+      if not run_id or not self._prepare_session or not materials:
+        raise ValueError("A study requires a run, login and materials")
+      study = StudySession(self._study, run_id, materials)
+      task += "\nUse measure_reaction(catalyst, imine, thiol) for one recommended SMILES combination at a time. Enter each result yourself in CurryBO."
     prompt = json.dumps({"system": behavior_prompt, "task": task}, ensure_ascii=False)
 
     async def _on_new_step(
@@ -207,7 +233,7 @@ class BrowserUseAdapter(BrowserPort):
 
     async def _on_step_end(agent: browser_use.Agent) -> None:
       """Record failures even when the model never returned a valid action."""
-      nonlocal pending, step_count
+      nonlocal pending, step_count, task, prompt
       step_count += 1
       if pending is None:
         # A model timeout or malformed response bypasses the action callback.
@@ -240,19 +266,42 @@ class BrowserUseAdapter(BrowserPort):
         pending.errors.extend(r.error for r in results if r.error)
       await on_step(pending)
       pending = None
+      if study:
+        update = await study.refresh(agent.browser_session, step_count)
+        if update:
+          agent.message_manager.add_new_task(update)
+          task += "\n\n" + update
+          prompt = json.dumps(
+            {"system": behavior_prompt, "task": task}, ensure_ascii=False
+          )
 
     async def _open_target(agent: browser_use.Agent) -> None:
       if step_count == 0:
         if self._prepare_session:
-          await self._prepare_session(agent.browser_session)
+          email = await self._prepare_session(agent.browser_session)
+          if study:
+            if not email:
+              raise RuntimeError("Missing verified test login")
+            study.email = email
         else:
           await agent.browser_session.navigate_to(url)
+        if self._materials:
+          cdp = await agent.browser_session.get_or_create_cdp_session()
+          await cdp.cdp_client.send.Page.addScriptToEvaluateOnNewDocument(
+            params={
+              "source": clipboard_script(origin_for(url), self._entry_mode),
+              "runImmediately": True,
+            },
+            session_id=cdp.session_id,
+          )
 
     profile = self._browser_profile()
     if self._allowed_host:
       profile.allowed_domains = [self._allowed_host]
+    if self._materials:
+      profile.permissions = []
     tools = None
-    if self._observation_only or self._prepare_session:
+    if self._observation_only or self._prepare_session or self._materials:
       tools = browser_use.Tools()
       allowed = {"scroll", "done"}
       if not self._observation_only:
@@ -260,9 +309,16 @@ class BrowserUseAdapter(BrowserPort):
       for name in list(tools.registry.registry.actions):
         if name not in allowed:
           tools.exclude_action(name)
+      if self._materials:
+        register_material_tools(tools, materials, self._entry_mode, origin_for(url))
+      if study:
+        study.register(tools)
 
     open_target = bool(
-      self._allowed_host or self._observation_only or self._prepare_session
+      self._allowed_host
+      or self._observation_only
+      or self._prepare_session
+      or self._materials
     )
     agent = browser_use.Agent(
       task=task,

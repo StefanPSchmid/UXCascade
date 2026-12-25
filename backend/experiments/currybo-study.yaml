@@ -1,0 +1,27 @@
+# Phase 2 study setup. Resolve paths relative to this YAML. Run prepare_currybo.py first.
+denmark_lab_update_file: currybo-study/after-round-3.md
+name: CPA generality study
+target_url: http://localhost:3000/en
+local_currybo_login: true
+provider: ollama
+model: qwen3.5:9b
+# Provisional budget for one session, including individual cell entry.
+max_steps: 250
+traits:
+  background: [experimental chemist]
+  bayesian_optimization: [beginner]
+brief_file: currybo-study/brief.md
+initial_files:
+  - ../../output/currybo-denmark/initial/options.tsv
+  - ../../output/currybo-denmark/initial/measurements.tsv
+# choice, manual, clipboard, or upload
+entry_mode: choice
+behavior_template: |
+  You are a chemist using CurryBO for the first time.
+  {persona}
+  Choose your own route. Use the screenshot and numbered elements to decide
+  on one action at a time. Check the effect of your actions. If you cannot
+  continue, describe what you tried and where you stopped.
+task_template: |
+  You are signed in at {site_url}.
+  {focus_bullets}

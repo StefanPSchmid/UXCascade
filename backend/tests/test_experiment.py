@@ -17,7 +17,7 @@ from app.agents.simulation_agent import SimulationAgent
 from app.core.config import settings
 from app.domain.value_objects.enums import ExperimentStatus
 from app.infrastructure.browser_adapter import BrowserUseAdapter
-from app.infrastructure.currybo_login import LOCAL_CAMPAIGNS, LOGIN, sign_in
+from app.infrastructure.currybo_login import LOCAL_CAMPAIGNS, LOCAL_HOME, LOGIN, sign_in
 from app.infrastructure.event_bus import InMemoryWebSocketManager
 from app.infrastructure.orchestration.simulation_runner import SimulationRunner
 from app.infrastructure.repositories.in_memory_agent_run_repository import (
@@ -51,6 +51,7 @@ class SimulationTests(unittest.IsolatedAsyncioTestCase):
       {"max_steps": 0},
       {"target_url": "http://user:pass@localhost/"},
       {"target_url": "https://example.org/en/campaigns", "local_currybo_login": True},
+      {"target_url": LOCAL_HOME + "/other", "local_currybo_login": True},
       {"goals": ["a", "a"]},
       {"behavior_template": "No persona"},
       {"task_template": "{site_url} {focus_bullets} {extra}"},
@@ -93,13 +94,50 @@ class SimulationTests(unittest.IsolatedAsyncioTestCase):
         f"{account}@test.local",
       ]
       with patch("builtins.print"):
-        await sign_in(session)
+        self.assertEqual(await sign_in(session), f"{account}@test.local")
       session.navigate_to.assert_awaited_with(LOGIN)
       username.fill.assert_awaited_once_with(account)
       password.fill.assert_awaited_once_with("fake-secret")
       submit.click.assert_awaited_once()
       self.assertIn("/api/auth/session", page.evaluate.await_args.args[0])
       self.assertNotIn("fake-secret", cfg.model_dump_json())
+
+  async def test_study_start_on_signed_in_home_page(self):
+    cfg = config(local_currybo_login=True, target_url=LOCAL_HOME)
+    session = AsyncMock()
+    page = session.get_current_page.return_value
+    with self.assertRaises(ValueError):
+      await sign_in(session, start_url="https://example.org/en")
+    session.navigate_to.assert_not_awaited()
+    with (
+      patch(
+        "app.infrastructure.currybo_login.dotenv_values",
+        return_value={"ENABLE_TEST_AUTH": "true", "TEST_AUTH_PASSWORD": "fake-secret"},
+      ),
+      patch("app.infrastructure.currybo_login.secrets.randbelow", return_value=42),
+      patch("app.infrastructure.currybo_login.asyncio.sleep", new_callable=AsyncMock),
+      patch("builtins.print"),
+    ):
+      page.get_elements_by_css_selector.return_value = [AsyncMock()]
+      identity = "uxagent000000000042"
+      for landing in (LOCAL_HOME, LOCAL_CAMPAIGNS):
+        session.reset_mock()
+        page.evaluate.side_effect = [
+          LOGIN,
+          identity,
+          LOCAL_CAMPAIGNS,
+          f"{identity}@test.local",
+          landing,
+        ]
+        if landing == LOCAL_HOME:
+          await sign_in(session, start_url=str(cfg.target_url))
+        else:
+          with self.assertRaisesRegex(RuntimeError, "home page"):
+            await sign_in(session, start_url=str(cfg.target_url))
+        self.assertEqual(
+          [call.args[0] for call in session.navigate_to.await_args_list],
+          [LOGIN, LOCAL_HOME],
+        )
 
   def test_offline_plan(self):
     with (
@@ -163,7 +201,7 @@ class SimulationTests(unittest.IsolatedAsyncioTestCase):
     exp = cfg.experiment()
     calls = []
 
-    async def simulate(self, *, url, task, behavior_prompt, max_steps, on_step):
+    async def simulate(self, *, url, task, behavior_prompt, max_steps, on_step, run_id):
       calls.append((url, task, behavior_prompt, max_steps))
       await on_step(
         StepData(

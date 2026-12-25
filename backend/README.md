@@ -95,9 +95,130 @@ This example uses a task-focused prompt. The runner fills the development
 login form for a fresh `uxagent` account before handing control to the model.
 It checks the account and the local campaign page before the first recorded
 step. This setup is enabled by `local_currybo_login: true` only for
-`http://localhost:3000/en/campaigns`. The model can click, type, scroll,
+`http://localhost:3000/en/campaigns` and `http://localhost:3000/en`. The latter
+returns to the signed-in home page before recording, so the agent must
+discover the campaign area itself. The model can click, type, scroll,
 use dropdowns and finish. The example asks it to create and open a campaign.
 The test user and any campaign it creates remain in the local CurryBO database.
+
+#### Five-round study preparation
+
+Edit the [shared task](experiments/currybo-study/brief.md) to change the briefing.
+The [study YAML](experiments/currybo-study.yaml) reads it anew at each launch.
+To compare variants, point `brief_file` to another UTF-8 Markdown or text file
+relative to the YAML. Use either `goals` or `brief_file`. The latter becomes a
+single goal for the whole session. Regenerate the participant copy after edits
+to the default brief. For a variant, give participants the same file selected
+in the YAML.
+
+Preview the instructions and filenames offline from `backend` with
+
+```bash
+uv run --locked python prepare_currybo.py
+uv run --locked python run_experiment.py --config experiments/currybo-study.yaml --dry-run
+```
+
+Set `entry_mode` in the YAML to control the tools. The agent chooses each
+target field. All four modes allow reading the named files and typing.
+
+| Mode | Additional capabilities |
+|---|---|
+| `choice` (default) | Copy, paste and upload when the page provides a suitable control |
+| `manual` | Single-cell typing only. Rejects tabs and line breaks in input actions |
+| `clipboard` | Copy an entire supplied file and paste into a field or use a site paste button |
+| `upload` | Attach a supplied file to a selected file input |
+
+Manual entry records the text the model chose for each field. It does not
+simulate human keystroke errors. Check recorded values against the source
+and saved site state before interpreting transcription errors. The 250-step
+budget in the sample is provisional.
+
+Use trusted YAML. `initial_files` is an explicit list of relative paths to
+UTF-8 TSV, CSV or text files with unique filenames. The agent receives only
+filenames and can request their contents. Experiments preserve the resolved
+goal, entry mode and file hashes in the manifest, with copies in `inputs/`.
+The private clipboard replaces the Clipboard API in the study tab on the
+target origin. It resets on a full page load. Copy again if necessary.
+Keep the [evaluation rules](experiments/currybo-study/evaluation.md) and
+[scope update](experiments/currybo-study/after-round-3.md) out of the initial files.
+Release the update only after verifying round three.
+
+Each of five rounds
+requires one batch of three recommendations and three saved lab results. The signed-in
+example above remains a short creation task.
+
+From `backend`, `uv run --locked python prepare_currybo.py` prepares **standard Denmark**
+from the three `denmark_*.csv` files in the sibling `currybo-webapp/public/datasets`.
+It regenerates only the participant materials in `output/currybo-denmark/`.
+This is offline data preparation. It never starts a browser or model.
+
+- Use the 1,075 combinations listed in the options file. The full table also
+  contains 1,720 rows outside these options. The generator verifies that the
+  options form a complete grid before extracting unique SMILES by column.
+- Give agents and participants only `initial/` at the start. Fix the N-acylimine
+  to Ph–CH=N–C(O)–Ph. The 43 CPAs and five thiols give 215 combinations.
+  For development, keep the example's five catalyst–thiol pairs and retrieve
+  the correct signed `Delta_Delta_G` for each pair with this imine from the full
+  table. The original CSVs remain untouched.
+- Release `after-round-3/` following three verified batches. Its instruction
+  and four additional imines expand the design to 1,075 combinations. The final
+  goal is one CPA maximizing mean ΔΔG‡ across all 25 imine–thiol pairs.
+
+#### Running the simulated lab
+
+The YAML field `denmark_lab_update_file` enables the lab and selects the
+follow-up brief. It requires local test login and the two unmodified initial
+TSVs. The dry run verifies both files against the sibling repository.
+Keep the five starting values provisional until the study team confirms them.
+
+For a local pilot, use the services and test login described above. Start
+the sibling webapp from `currybo-webapp` in its Python environment with
+
+```bash
+source .venv/bin/activate
+npm run dev:study
+```
+
+For a second local instance, run the webapp in a separate working directory
+with its own Next.js build cache. Set `AUTH_URL=http://localhost:3100`, pass
+`-- --port 3100` to `npm run dev:study` and use `http://localhost:3100/en`
+as the study target. Login and verification use that exact origin.
+
+This opt-in mode hides the example downloads and returns HTTP 404 for
+`/datasets/*`. The runner checks the restriction on the full CSV before
+starting a model session. Normal `npm run dev` keeps the public examples.
+The evaluator reads the full data from disk. Keep participants and agents
+away from the source directory and researcher outputs.
+
+From `UXCascade/backend`, start a session with
+
+```bash
+uv run --locked python run_experiment.py --config experiments/currybo-study.yaml
+```
+
+The evaluator reads the local PostgreSQL connection from the webapp's
+`.env.local` and uses read-only queries on port 5433. It filters by the
+verified test account and the campaign ID in the active localhost URL.
+The agent calls `measure_reaction(catalyst, imine, thiol)` with three SMILES.
+The lab returns a single signed ΔΔG‡ only for an active recommendation.
+The agent enters the value in CurryBO. Repeating a request gives the same
+value and adds no credit.
+
+Verification uses the parent run's three distinct recommendations and the
+newest child run's saved measurements on the same branch. The evaluator
+checks the configured column names and roles, objective, available structures
+and prior measurements. Values must match within 1e-12. The agent gets the
+follow-up task and `additional-imines.tsv` after the ninth verified result.
+It must expand the campaign itself before requesting the next batch.
+
+Inspect `output/experiments/<experiment-id>/<run-id>.progress.json` for the
+first campaign step, batch IDs, verification steps, partial counts, scope
+release and latest estimated optimum. The estimate shown with batch five
+generally includes only the first four batches. Check the final explanation
+against screenshots separately. The manifest distinguishes verified rounds
+from the agent's success claim. The five-round flow has been tested offline
+with simulated campaign records. Live browser and database verification
+remain pending.
 
 #### Configuring the experiment
 
@@ -199,7 +320,8 @@ difference. A successful image check alone cannot verify a full browser task.
   assessment and requires independent verification for a scientific study.
 - Exit codes are 0 for complete recordings with all tasks reported successful,
   1 for execution failures or incomplete recordings, 2 for invalid configuration
-  and 3 for a complete recording with an unsuccessful task.
+  and 3 for a complete recording with an unsuccessful task. Lab sessions
+  also return 3 if fewer than five batches were verified.
 
 ### Start development server
 

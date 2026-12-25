@@ -9,9 +9,11 @@ import json
 import os
 import platform
 import subprocess
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from string import Formatter
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import yaml
@@ -22,6 +24,7 @@ from pydantic import (
   Field,
   HttpUrl,
   PositiveInt,
+  PrivateAttr,
   StringConstraints,
   ValidationError,
   model_validator,
@@ -30,9 +33,11 @@ from pydantic import (
 from app.agents.simulation_agent import BEHAVIOR_PROMPT, TASK_PROMPT, SimulationAgent
 from app.core.config import settings
 from app.domain.entities.experiment import Experiment
+from app.domain.services.currybo_lab import CurryBOLab
 from app.domain.services.persona_matrix import PersonaMatrix
 from app.domain.value_objects.persona import TraitConfig
-from app.infrastructure.currybo_login import LOCAL_CAMPAIGNS, sign_in
+from app.infrastructure.currybo_login import START_PAGES, sign_in
+from app.infrastructure.currybo_study import Study, StudyError, check_study_mode
 from app.infrastructure.event_bus import IWebSocketManager
 from app.infrastructure.orchestration.simulation_runner import SimulationRunner
 from app.infrastructure.simulation_models import (
@@ -41,6 +46,13 @@ from app.infrastructure.simulation_models import (
   check_vision,
   configuration_error,
 )
+from app.infrastructure.study_materials import (
+  EntryMode,
+  digest,
+  read_input,
+  snapshot_files,
+)
+from prepare_currybo import prepare_denmark
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT.parent / "output" / "experiments"
@@ -62,13 +74,86 @@ class ExperimentConfig(BaseModel):
   max_steps: PositiveInt = SimulationAgent.MAX_STEPS
   observation_only: bool = False
   local_currybo_login: bool = False
+  entry_mode: EntryMode = "choice"
+  denmark_lab_update_file: Text | None = None
+  _lab: CurryBOLab | None = PrivateAttr(default=None)
+  _update: str = PrivateAttr(default="")
+  _imines: str = PrivateAttr(default="")
+  _files: dict[str, str] = PrivateAttr(default_factory=dict)
   behavior_template: str = BEHAVIOR_PROMPT
   task_template: str = TASK_PROMPT
 
+  @classmethod
+  def from_file(
+    cls, path: Path, *, provider: str | None = None, model: str | None = None
+  ):
+    """Resolve the brief and initial file list once, relative to the YAML."""
+    plan = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(plan, dict):
+      raise ValueError("Expected a YAML mapping")
+    if provider:
+      plan["provider"] = provider
+    if model:
+      plan["model"] = model
+    if "brief_file" in plan:
+      if "goals" in plan:
+        raise ValueError("Choose either brief_file or goals")
+      brief = plan.pop("brief_file")
+      if not isinstance(brief, str):
+        raise ValueError("Expected a Markdown or text file in brief_file")
+      plan["goals"] = [read_input(path.parent, brief, brief=True)]
+    files = plan.pop("initial_files", [])
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+      raise ValueError("initial_files must be a list of relative paths")
+    if "entry_mode" in plan and not files:
+      raise ValueError("entry_mode requires initial_files")
+    config = cls.model_validate(plan)
+    if files and config.observation_only:
+      raise ValueError("Initial file interactions require observation_only: false")
+    for relative in files:
+      name = Path(relative).name
+      if name in config._files:
+        raise ValueError("Initial files must have unique filenames")
+      config._files[name] = read_input(path.parent, relative)
+    if config.denmark_lab_update_file:
+      if not config.local_currybo_login or not files:
+        raise ValueError("The study lab requires local sign-in and initial files")
+      config._update = read_input(
+        path.parent, config.denmark_lab_update_file, brief=True
+      )
+      with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        config._lab = prepare_denmark(ROOT.parent.parent, folder)
+        expected = {
+          name: read_input(folder / "initial", name)
+          for name in ("measurements.tsv", "options.tsv")
+        }
+        if config.initial_files != expected:
+          raise ValueError(
+            "Use only the two original study TSV files from prepare_currybo.py"
+          )
+        config._imines = read_input(folder / "after-round-3", "options.tsv")
+    return config
+
+  def prepare_study(self, directory: Path) -> Study | None:
+    if not self.denmark_lab_update_file:
+      return None
+    if not self._lab:
+      raise StudyError("Load a study with ExperimentConfig.from_file")
+    filename = "additional-imines.tsv"
+    files = snapshot_files(directory / "delayed", {filename: self._imines})
+    return Study(
+      self._lab, self._update, files[filename], directory, str(self.target_url)
+    )
+
+  @property
+  def initial_files(self) -> dict[str, str]:
+    return self._files.copy()
+
   @model_validator(mode="after")
   def check_inputs(self):
-    if self.local_currybo_login and str(self.target_url) != LOCAL_CAMPAIGNS:
-      raise ValueError(f"Local CurryBO sign-in requires {LOCAL_CAMPAIGNS}")
+    if self.local_currybo_login and str(self.target_url) not in START_PAGES:
+      raise ValueError(f"Local CurryBO sign-in requires one of {START_PAGES}")
     if self.target_url.username or self.target_url.password or self.target_url.query:
       raise ValueError("Use a target URL without credentials or a query string")
     if "_url" in self.traits:
@@ -180,6 +265,20 @@ async def execute(
   print(f"Experiment records: {directory}", flush=True)
   write_json(directory / "manifest.json", manifest)
   try:
+    study = config.prepare_study(directory)
+    if study:
+      manifest["after_round_3"] = {
+        "brief": study.update,
+        "file": study.imines.name,
+        "sha256": digest(study.imines.read_text(encoding="utf-8")),
+      }
+      await asyncio.to_thread(check_study_mode, study.start_url)
+    files = snapshot_files(directory / "inputs", config.initial_files)
+    if files:
+      manifest["initial_files"] = {
+        name: digest(text) for name, text in config.initial_files.items()
+      }
+      write_json(directory / "manifest.json", manifest)
     if config.provider == "ollama":
       manifest["model_digest"] = await ollama_digest(config.model)
       write_json(directory / "manifest.json", manifest)
@@ -197,7 +296,12 @@ async def execute(
       simulation_llm=llm,
       allowed_host=config.target_url.host,
       observation_only=config.observation_only,
-      prepare_session=sign_in if config.local_currybo_login else None,
+      materials=files,
+      study=study,
+      entry_mode=config.entry_mode,
+      prepare_session=partial(sign_in, start_url=str(config.target_url))
+      if config.local_currybo_login
+      else None,
     )
     agent = SimulationAgent(
       browser,
@@ -238,6 +342,13 @@ async def execute(
           "missing_screenshots": missing,
           "failure": data["failure"],
         }
+        if study:
+          path = directory / f"{run.id}.progress.json"
+          progress = (
+            json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+          )
+          summary["verified_rounds"] = progress.get("verified_rounds")
+          summary["interpretation_requires_review"] = True
         summaries.append(summary)
         print(json.dumps(summary))
       incomplete = (
@@ -252,6 +363,8 @@ async def execute(
       )
       if incomplete:
         return 1
+      if study and any(r["verified_rounds"] != 5 for r in summaries):
+        return 3
       return 0 if all(r["agent_reported_success"] for r in summaries) else 3
   except (Exception, asyncio.CancelledError) as exc:
     manifest.update(
@@ -327,30 +440,38 @@ def main() -> int:
     print("Vision and structured output passed" if valid else "Incorrect image answer")
     return 0 if valid else 1
   try:
-    plan = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-    if isinstance(plan, dict):
-      if args.provider:
-        plan["provider"] = args.provider
-      if args.model:
-        plan["model"] = args.model
-    config = ExperimentConfig.model_validate(plan)
+    config = ExperimentConfig.from_file(
+      args.config, provider=args.provider, model=args.model
+    )
   except ValidationError as exc:
     parser.error(
       str(exc.errors(include_input=False, include_url=False, include_context=False))
     )
   except (OSError, yaml.YAMLError) as exc:
     parser.error(f"Cannot read YAML configuration ({type(exc).__name__})")
+  except ValueError as exc:
+    parser.error(str(exc))
   experiment = config.experiment()
   print(
     f"{experiment.name} | {experiment.target_url} | {config.provider}/{config.model} | {config.run_count} run(s), {config.max_steps} steps each | observation_only={config.observation_only}",
     flush=True,
   )
   if args.dry_run:
+    if config.initial_files:
+      print(
+        f"Entry mode: {config.entry_mode} | Initial files: {', '.join(config.initial_files)}"
+      )
+      if config.denmark_lab_update_file:
+        print("Validated lab and staged materials offline")
+      print("\n\n".join(config.goals))
     return 0
   if error := configuration_error(config.provider):
     parser.error(error)
   try:
     return asyncio.run(execute(config, experiment, OUTPUT / experiment.id))
+  except StudyError as exc:
+    print(str(exc))
+    return 1
   except KeyboardInterrupt:
     return 130
   except Exception as exc:

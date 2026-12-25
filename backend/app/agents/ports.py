@@ -46,6 +46,7 @@ class BrowserPort(ABC):
     behavior_prompt: str,
     max_steps: int,
     on_step: Callable[[StepData], Awaitable[None]],
+    run_id: str | None = None,
   ) -> bool:
     """
     Run a simulation against the target URL.
