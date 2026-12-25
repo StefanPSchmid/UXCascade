@@ -125,7 +125,8 @@ def saved_run(row) -> SavedRun:
     return invalid
 
 
-async def read_campaign(email: str, campaign: int) -> list[SavedRun]:
+async def _owned_rows(email: str, campaign: int | None):
+  """A list view needs only evidence that this fresh test account saved a campaign."""
   if not re.fullmatch(r"uxagent[0-9]{12}@test\.local", email):
     raise StudyError("Missing verified test identity")
   try:
@@ -136,12 +137,36 @@ async def read_campaign(email: str, campaign: int) -> list[SavedRun]:
       server_settings={"default_transaction_read_only": "on"},
     )
     try:
-      rows = await connection.fetch(RUNS, email, campaign)
-      return [saved_run(row) for row in rows]
+      if campaign is None:
+        return await connection.fetch(
+          'SELECT id FROM "Campaign" WHERE email=$1 LIMIT 1', email
+        )
+      return await connection.fetch(RUNS, email, campaign)
     finally:
       await connection.close()
   except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
     raise StudyError("Could not read the local CurryBO campaign") from exc
+
+
+async def read_campaign(email: str, campaign: int) -> list[SavedRun]:
+  return [saved_run(row) for row in await _owned_rows(email, campaign)]
+
+
+async def campaign_visible(session: BrowserSession) -> bool:
+  """Read-only check. A valid campaign URL can also show a server error."""
+  try:
+    page = await session.get_current_page()
+    if page is None:
+      return False
+    return (
+      await page.evaluate("""() => Boolean(
+      document.querySelector('h1') &&
+      document.querySelector('[role="tab"]') &&
+      document.querySelector('[role="tabpanel"] input, [role="tabpanel"] button')
+    ) ? "loaded" : "pending" """)
+    ) == "loaded"
+  except RuntimeError:
+    return False
 
 
 class Reaction(BaseModel):
@@ -174,6 +199,7 @@ class StudySession:
     self.completion_steps: list[int] = []
     self.release_step: int | None = None
     self.first_campaign_step: int | None = None
+    self.first_created_step: int | None = None
     self.setup_step: int | None = None
     self.expansion_step: int | None = None
     self.observations: list[dict] = []
@@ -241,9 +267,20 @@ class StudySession:
     campaign = await self._campaign(session)
     if campaign is not None:
       runs = await read_campaign(self.email, campaign)
-      if runs and self.first_campaign_step is None:
-        self.first_campaign_step = step
+      if runs:
+        self.first_created_step = self.first_created_step or step
+        if self.first_campaign_step is None and await campaign_visible(session):
+          self.first_campaign_step = step
       current.observe(campaign, runs)
+    elif self.first_created_step is None:
+      url = urlsplit(await session.get_current_page_url())
+      if (
+        url.scheme == "http"
+        and url.netloc == urlsplit(self.study.start_url).netloc
+        and re.fullmatch(r"/(?:en|de)/campaigns/?", url.path)
+        and await _owned_rows(self.email, None)
+      ):
+        self.first_created_step = step
     if current.setup_verified and self.setup_step is None:
       self.setup_step = step
     if current.expanded and self.expansion_step is None:
@@ -270,6 +307,7 @@ class StudySession:
     report = {
       "campaign_id": current.campaign_id,
       "first_campaign_step": self.first_campaign_step,
+      "first_created_step": self.first_created_step,
       "setup_step": self.setup_step,
       "expansion_step": self.expansion_step,
       "verified_rounds": current.rounds,

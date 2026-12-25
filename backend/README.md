@@ -461,3 +461,56 @@ Use `--retry-tags --archive` to retry only failed tagging windows with the
 same traces, reviewer and issue prompt. It preserves the first findings
 and existing issue judgments. Study tags use explicit step keys within each
 window and are joined back to the original step IDs.
+
+### From recorded episodes to proposed changes
+
+Run the following command after the local review finishes. Each aggregation
+covers one experiment with a common task, budget and model configuration.
+
+```bash
+uv run --locked python recommend_study.py <experiment-uuid>
+```
+
+Open `recommendations.md` and inspect the linked step evidence. Sources and
+counts are also in `recommendations.json`. The stage counts separate discovery,
+a saved campaign, a loaded form, configuration, the first three rounds, expansion,
+two further rounds and interpretation. After a controlled fresh login the
+observer queries the account's own saved campaigns and checks for a rendered
+campaign form. These checks are passive. Revalidate the rendering check when
+CurryBO's DOM changes.
+
+The Ollama study action schema requests one tool per step, restricts input
+targets to exclude common non-text controls and requests an explicit success
+field when available. It cannot guarantee that an action reflects the stated
+goal or that the selected field is editable. Preserve the study manifest
+and record the exact webapp revision and code changes for formal comparisons.
+
+The aggregator retains citations with a possible interface source, positive
+provisional severity, stage exposure and screenshots. It excludes flagged
+technical events. It groups by stage, component, topic and UPT code. Each
+exposed run counts once per theme. The provisional severity is the median
+of the per-run maximum ratings. A theme has high review priority when at
+least two runs have candidate difficulty signals and severity is at least
+three. Medium priority requires recurrence or one candidate difficulty.
+Other items require inspection. Priority is a review order, not a population
+estimate. Split or reconcile mechanisms manually before interpretation.
+Keep the separate debrief suggestions visible without counting them again.
+Inspect `excluded-observations.md` alongside the shortlist. It preserves
+proposals held for technical review and their exclusion reasons. Check the
+next screenshot after an input mismatch, since a field can reformat valid text.
+
+Reviewers fill in `adjudication.csv`. Use `include` or `exclude` and document
+a review note for every theme. For inclusion also record `supported` for the
+evidence verdict, `approved` for the scientific check, `yes` for feasibility,
+the final change and its expected effect. Save a copy of the experiment
+directory and then run the following command before opening baseline results.
+
+```bash
+uv run --locked python recommend_study.py <experiment-uuid> --freeze-reviewed
+```
+
+The command creates a timestamped `frozen-shortlist.json` with a hash of
+the source report and refuses to overwrite an existing lock. This is a local
+audit record. Use separate access controls or immutable storage for a formal
+study. Follow the [human comparison plan](experiments/currybo-study/validation.md)
+for independent coding, implementation tracking and the four human outcomes.

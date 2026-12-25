@@ -323,6 +323,7 @@ async def execute(
     manifest.update(config.review_inputs(directory))
     study = config.prepare_study(directory)
     if study:
+      manifest["ollama_study_single_tool"] = config.provider == "ollama"
       manifest["study_settle_seconds"] = study.settle_seconds
       manifest["ollama_study_index_constraint"] = config.provider == "ollama"
       manifest["after_round_3"] = {

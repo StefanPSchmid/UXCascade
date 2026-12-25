@@ -157,3 +157,31 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(_study_indices(schema, messages), [34, 95])
     self.assertEqual(schema["$defs"]["Click"]["properties"]["index"]["enum"], [34, 95])
     self.assertEqual(_study_indices({}, messages), [])
+
+  def test_ollama_schema_allows_one_tool_and_filters_non_text_targets(self):
+    schema = {
+      "$defs": {
+        "Actions": {
+          "properties": {
+            "measure_reaction": {"anyOf": [{"$ref": "#/Reaction"}, {"type": "null"}]},
+            "input": {"$ref": "#/Input"},
+          }
+        },
+        "Input": {
+          "properties": {"index": {"type": "integer"}, "text": {"type": "string"}}
+        },
+      }
+    }
+    messages = [
+      {
+        "role": "user",
+        "content": "<browser_state>Interactive elements: [12]<svg> [44]<input> [67]<button> [88]<textarea> </browser_state>",
+      }
+    ]
+    self.assertEqual(_study_indices(schema, messages), [12, 44, 67, 88])
+    self.assertEqual(schema["$defs"]["Input"]["properties"]["index"]["enum"], [44, 88])
+    options = schema["$defs"]["Actions"]["oneOf"]
+    self.assertEqual(
+      [o["required"] for o in options], [["measure_reaction"], ["input"]]
+    )
+    self.assertTrue(all(not o["additionalProperties"] for o in options))

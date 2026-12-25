@@ -103,6 +103,16 @@ class StudyDetectionTests(unittest.IsolatedAsyncioTestCase):
       technical_flag(event(1, "measure_reaction", result="Open the campaign")),
       "lab_or_request",
     )
+    warning = event(
+      1,
+      "type",
+      result="The field's actual value '' differs from typed text 'SUBSTRATE'.",
+    )
+    self.assertEqual(technical_flag(warning), "input_value_mismatch")
+    self.assertEqual(
+      assess(issue(), [warning], milestones(recorded([warning]), {}))["source"],
+      "agent_or_tool",
+    )
     events = [event(i, result="Submission rejected by validation") for i in (1, 2, 3)]
     result = assess(
       issue(signal="three_failed_attempts", steps=[1, 2, 3]),
@@ -193,5 +203,26 @@ class StudyDetectionTests(unittest.IsolatedAsyncioTestCase):
       )
     self.assertEqual(
       result["technical_events"][0]["technical_flag"], "invalid_input_target"
+    )
+    self.assertEqual(result["issues"][0]["source"], "agent_or_tool")
+
+  async def test_declared_click_with_different_action_needs_review(self):
+    run = recorded([event(1, "type")])
+    with (
+      patch(
+        "app.agents.study_detection.TaggingAgent.run", AsyncMock(return_value=[[]])
+      ),
+      patch(
+        "app.agents.study_detection.IssueDetectorAgent.study_issues",
+        AsyncMock(return_value=StudyIssues(issues=[issue()])),
+      ),
+    ):
+      result = await detect(
+        run,
+        {"browser_context": {"1": {"reported_goal": "Click the requested button"}}},
+        {"windows": []},
+      )
+    self.assertEqual(
+      result["technical_events"][0]["technical_flag"], "goal_action_mismatch"
     )
     self.assertEqual(result["issues"][0]["source"], "agent_or_tool")

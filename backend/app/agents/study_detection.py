@@ -119,6 +119,18 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
       annotations.append({"step": s.step, "stage": stage, "tags": row})
       flag = technical_flag(s)
       context = progress.get("browser_context", {}).get(str(s.step), {})
+      # A mismatch needs review, even when the browser reports a successful action.
+      if re.match(
+        r"^click\b", context.get("reported_goal", ""), re.I
+      ) and s.action.type in {
+        "type",
+        "read_material",
+        "copy_material",
+        "measure_reaction",
+        "upload_material",
+        "paste_material",
+      }:
+        flag = flag or "goal_action_mismatch"
       if context.get("index_found") is False:
         flag = flag or "unavailable_index"
       if s.action.type == "type" and context.get("tag") in {
@@ -143,6 +155,18 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
           "stage": stage,
           "technical_flag": flag,
           "context": context,
+          "verified_at_step": [
+            name
+            for name, stage_record in timeline["stages"].items()
+            if stage_record["verified_step"] == s.step
+          ],
+          "saved_batches": sum(
+            1 for b in progress.get("batches", []) if b["verified_step"] <= s.step
+          ),
+          "campaign_saved": bool(
+            progress.get("first_created_step")
+            and progress["first_created_step"] <= s.step
+          ),
         }
       )
     try:

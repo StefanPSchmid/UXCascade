@@ -203,6 +203,17 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     self.assertNotIn("private", str(self.session.context))
     self.assertFalse(self.session.context["5"]["index_found"])
 
+  async def test_a_saved_campaign_is_not_a_rendered_form(self):
+    page = self.browser.get_current_page.return_value
+    with patch.object(study, "read_campaign", AsyncMock(return_value=self.runs)):
+      page.evaluate.return_value = "pending"
+      await self.session.refresh(self.browser, 1)
+      self.assertEqual(self.session.first_created_step, 1)
+      self.assertIsNone(self.session.first_campaign_step)
+      page.evaluate.return_value = "loaded"
+      await self.session.refresh(self.browser, 2)
+      self.assertEqual(self.session.first_campaign_step, 2)
+
   async def test_study_checks_the_configured_origin_only(self):
     home = "http://localhost:3100/en"
     plan = study.Study(self.lab, "Expand", self.plan.imines, self.root, home)

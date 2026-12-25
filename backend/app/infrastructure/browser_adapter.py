@@ -53,22 +53,45 @@ def _study_indices(schema: dict, messages: list) -> list[int]:
     state = text.rsplit("<browser_state>", 1)[-1].partition("</browser_state>")[0]
     if "Interactive elements" not in state:
       return []
-    ids = sorted(
-      {
-        int(i)
-        for i in re.findall(
-          r"\[(\d{1,9})\]<[a-zA-Z]", state.split("Interactive elements", 1)[1]
-        )
-      }
+    matches = re.findall(
+      r"\[(\d{1,9})\]<([a-zA-Z0-9-]+)", state.split("Interactive elements", 1)[1]
     )
-    if ids:
-      for item in definitions:
-        index = item.get("properties", {}).get("index", {})
-        if index.get("type") == "integer":
-          index["enum"] = ids
-        for variant in index.get("anyOf", []):
+    ids = sorted({int(i) for i, tag in matches})
+    excluded = {"svg", "button", "a", "img", "option", "select"}
+    text_ids = sorted({int(i) for i, tag in matches if tag.lower() not in excluded})
+    for item in definitions:
+      props = item.get("properties", {})
+      if "success" in props and "text" in props:
+        item["required"] = list(dict.fromkeys([*item.get("required", []), "success"]))
+        props["success"].pop("default", None)
+      index = props.get("index", {})
+      choices = text_ids if "text" in props else ids
+      if choices:
+        for variant in [index, *index.get("anyOf", [])]:
           if variant.get("type") == "integer":
-            variant["enum"] = ids
+            variant["enum"] = choices
+      if "measure_reaction" in props:
+        # Pydantic's native model allows multiple optional keys in each action.
+        # browser-use executes the first one. Emit a single discriminated choice.
+        alternatives = []
+        for name, field in props.items():
+          if ids and not text_ids and name == "input":
+            continue
+          value = next(
+            (v for v in field.get("anyOf", [field]) if v.get("type") != "null"), None
+          )
+          if value:
+            alternatives.append(
+              {
+                "type": "object",
+                "properties": {name: value},
+                "required": [name],
+                "additionalProperties": False,
+              }
+            )
+        if alternatives:
+          item.clear()
+          item["oneOf"] = alternatives
     return ids
   return []
 
@@ -258,6 +281,11 @@ class BrowserUseAdapter(BrowserPort):
           browser_state.dom_state.selector_map,
           agent_output.next_goal,
         )
+        if action_name == "done":
+          done = getattr(agent_output.action[0], "done", None)
+          study.context[str(step_count + 1)]["success_explicit"] = "success" in getattr(
+            done, "model_fields_set", set()
+          )
       html, elements = await _get_page_data(agent)
       screenshot = await get_storage_service().save_step_screenshot_async(
         browser_state.screenshot or "", elements

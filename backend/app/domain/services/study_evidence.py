@@ -11,6 +11,7 @@ from app.domain.entities.snapshot import EventSnapshot
 STAGES = (
   "discover",
   "create",
+  "open",
   "configure",
   "rounds_1_3",
   "expand",
@@ -58,10 +59,17 @@ def milestones(run: AgentRun, progress: dict) -> dict:
     enter(stage, s.step)
     by_step[str(s.step)] = stage
     evidence = changes.get(s.step, {})
-    if s.step == progress.get("first_campaign_step"):
+    if s.step == (
+      progress.get("first_created_step") or progress.get("first_campaign_step")
+    ):
       if stage == "discover":
         verify("discover", s.step)
       verify("create", s.step)
+      stage = "open"
+    if s.step == progress.get("first_campaign_step"):
+      if stage == "discover":
+        verify("discover", s.step)
+      verify("open", s.step)
       stage = "configure"
     if stage == "configure" and (
       s.step == progress.get("setup_step")
@@ -105,6 +113,9 @@ def technical_flag(s: EventSnapshot) -> str | None:
     "Delta_Delta_G = "
   ):
     return "lab_or_request"
+  if s.action.type == "type" and "differs from typed text" in result:
+    # This can also be legitimate reformatting. Check the subsequent screen.
+    return "input_value_mismatch"
   if s.action.type == "type" and re.match(
     r"\s*(read_material|measure_reaction|upload_material|copy_material|paste_material)\b",
     s.action.value or "",

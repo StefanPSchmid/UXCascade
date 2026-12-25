@@ -28,6 +28,8 @@ behavior_template: |
   browser state, including all digits. Indices change when the page changes.
   Use click for buttons and links. To enter text use input with both
   index and text. Make routine choices yourself. Never invent measurements.
+  Ensure the one action you emit performs the goal you just stated.
+  Keep memory and evaluation to one sentence each.
   Use done to finish. Set success to false if any part is unfinished.
   Call file and lab tools directly as actions. Check each outcome. If you cannot
   continue, describe what you tried and where you stopped.
