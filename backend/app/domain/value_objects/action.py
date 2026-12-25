@@ -17,7 +17,7 @@ class TabMetadata(BaseModel):
 class Action(BaseModel):
   """Browser action performed by the agent."""
 
-  type: Literal["click", "scroll", "type", "navigate"]
+  type: str
   selector: str | None = None
   value: str | None = None
 

@@ -1,0 +1,13 @@
+# Phase 1 smoke test. Uses a fresh, signed-out browser with only scroll and done.
+name: CurryBO local home page
+target_url: http://localhost:3000/en
+provider: ollama
+model: qwen3.5:9b
+observation_only: true
+max_steps: 3
+repetitions: 1
+traits:
+  background: [experimental chemist]
+  bayesian_optimization: [beginner]
+goals:
+  - Explore the home page and report what CurryBO does and where a new user would start. Stay signed out.

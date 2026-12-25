@@ -24,8 +24,10 @@ class PersonaMatrix:
   def __init__(self, traits: list[TraitConfig]) -> None:
     self._traits = traits
 
-  def generate(self) -> list[Persona]:
+  def generate(self, repetitions: int = AGENTS_PER_PERSONA) -> list[Persona]:
     """Returns all trait combinations × agents_per_persona Persona objects."""
+    if repetitions < 1:
+      raise ValueError("repetitions must be positive")
     if not self._traits:
       return []
 
@@ -35,7 +37,7 @@ class PersonaMatrix:
     personas: list[Persona] = []
     for combo in itertools.product(*value_lists):
       trait_dict = dict(zip(keys, combo))
-      for _ in range(self.AGENTS_PER_PERSONA):
+      for _ in range(repetitions):
         personas.append(Persona(traits=trait_dict))
 
     return personas

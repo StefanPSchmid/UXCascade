@@ -43,7 +43,7 @@ export interface Persona {
 export type RunStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 export interface Action {
-  type: 'click' | 'scroll' | 'type' | 'navigate';
+  type: string; // Includes browser tool names, completion and failed steps.
   selector: string | null;
   value: string | null;
 }

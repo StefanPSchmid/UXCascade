@@ -111,8 +111,18 @@ class SimulationAgent:
   MAX_STEPS: int = 25
   TEMPERATURE: float = 1.0
 
-  def __init__(self, browser_port: BrowserPort) -> None:
+  def __init__(
+    self,
+    browser_port: BrowserPort,
+    *,
+    max_steps: int = MAX_STEPS,
+    task_template: str = TASK_PROMPT,
+    behavior_template: str = BEHAVIOR_PROMPT,
+  ) -> None:
     self._browser = browser_port
+    self.max_steps = max_steps
+    self.task_template = task_template
+    self.behavior_template = behavior_template
 
   async def run(
     self,
@@ -137,18 +147,14 @@ class SimulationAgent:
     """
     # Extract site_name from the experiment URL
     site_name = self._extract_site_name(agent_run.persona)
-    behavior_prompt = BEHAVIOR_PROMPT.format(persona=agent_run.persona.to_text())
-    task = TASK_PROMPT.format(
+    behavior_prompt = self.behavior_template.format(persona=agent_run.persona.to_text())
+    task = self.task_template.format(
       site_name=site_name,
       site_url=self._get_experiment_url(agent_run),
       focus_bullets=f"- {agent_run.goal}",
     )
 
-    step_counter = 0
-
     async def on_step(step_data: StepData) -> None:
-      nonlocal step_counter
-      step_counter += 1
       snapshot = self._to_event_snapshot(agent_run.id, step_data)
       agent_run.add_snapshot(snapshot)
       await on_snapshot(snapshot)
@@ -157,7 +163,7 @@ class SimulationAgent:
       url=self._get_experiment_url(agent_run),
       task=task,
       behavior_prompt=behavior_prompt,
-      max_steps=self.MAX_STEPS,
+      max_steps=self.max_steps,
       on_step=on_step,
     )
     return success
@@ -195,7 +201,8 @@ class SimulationAgent:
       return "type"
     if "navigate" in name or "go_to" in name or "url" in name:
       return "navigate"
-    return "click"  # fallback
+    # Preserve done, wait, failures and other tools instead of inventing a click.
+    return name
 
   @staticmethod
   def _extract_site_name(persona: Persona) -> str:  # noqa: ARG004

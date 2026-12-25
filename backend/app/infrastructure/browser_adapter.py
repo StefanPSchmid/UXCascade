@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import browser_use
-from browser_use import ChatAnthropic, ChatOllama
+from browser_use import ChatAnthropic, ChatGoogle, ChatOllama, ChatOpenAI
 from browser_use.llm.base import BaseChatModel
+from browser_use.llm.openrouter.chat import ChatOpenRouter
 from ollama import AsyncClient
 
 from app.agents.ports import BrowserPort, StepData
@@ -56,12 +57,25 @@ class BrowserUseAdapter(BrowserPort):
     register_new_step_callback(BrowserStateSummary, AgentOutput, step_n)
       → Called before action execution. Records screenshot, reasoning, and next action.
     on_step_end(agent)
-      → Called after action execution. Retrieves the latest step result from agent.history
-        and fetches [data-index] element bboxes from Playwright to pass to StorageService.
+      → Called after action execution. Pairs the result with pre-action HTML and screenshot.
   """
 
   _SIMULATION_TEMPERATURE: float = 1.0
   _PREVIEW_TEMPERATURE: float = 0.0
+
+  def __init__(
+    self,
+    *,
+    simulation_llm: BaseChatModel | None = None,
+    allowed_host: str | None = None,
+    observation_only: bool = False,
+    prepare_session: Callable[[browser_use.BrowserSession], Awaitable[None]]
+    | None = None,
+  ) -> None:
+    self._simulation_llm = simulation_llm
+    self._allowed_host = allowed_host
+    self._observation_only = observation_only
+    self._prepare_session = prepare_session
 
   @staticmethod
   def _browser_profile() -> browser_use.BrowserProfile:
@@ -75,9 +89,12 @@ class BrowserUseAdapter(BrowserPort):
     )
 
   @staticmethod
-  def _make_llm(temperature: float) -> BaseChatModel:
-    model = settings.model_for("claude-sonnet-4-6")
-    if settings.LLM_PROVIDER == "ollama":
+  def _make_llm(
+    temperature: float, *, provider: str | None = None, model: str | None = None
+  ) -> BaseChatModel:
+    provider = provider or settings.LLM_PROVIDER
+    model = model or settings.model_for("claude-sonnet-4-6")
+    if provider == "ollama":
       return _BrowserOllama(
         model=model,
         host=settings.LLM_BASE_URL,
@@ -88,6 +105,44 @@ class BrowserUseAdapter(BrowserPort):
           "num_predict": 2048,
         },
       )
+    if provider == "gemini":
+      return ChatGoogle(
+        model=model,
+        temperature=temperature,
+        api_key=settings.GEMINI_API_KEY,
+        vertexai=False,
+      )
+    if provider == "openrouter":
+      return ChatOpenRouter(
+        model=model, temperature=temperature, api_key=settings.OPENROUTER_API_KEY
+      )
+    if provider == "compatible":
+      prompt_only = settings.COMPATIBLE_OUTPUT_MODE == "prompt"
+      return ChatOpenAI(
+        model=model,
+        temperature=temperature,
+        api_key=settings.COMPATIBLE_API_KEY,
+        base_url=settings.COMPATIBLE_BASE_URL,
+        # Some checkpoint servers accept only basic Chat Completions fields.
+        frequency_penalty=None,
+        max_completion_tokens=None,
+        add_schema_to_system_prompt=prompt_only,
+        dont_force_structured_output=prompt_only,
+        reasoning_models=[],
+        remove_min_items_from_schema=True,
+        remove_defaults_from_schema=True,
+      )
+    if provider == "openai":
+      return ChatOpenAI(
+        model=model,
+        temperature=temperature,
+        api_key=settings.OPENAI_API_KEY,
+        base_url=settings.OPENAI_BASE_URL,
+        remove_min_items_from_schema=True,
+        remove_defaults_from_schema=True,
+      )
+    if provider != "anthropic":
+      raise ValueError(f"Unknown browser provider: {provider}")
     return ChatAnthropic(
       model=model,
       temperature=temperature,
@@ -108,91 +163,123 @@ class BrowserUseAdapter(BrowserPort):
     Collects pre-action data via register_new_step_callback,
     then completes the StepData with action results in the on_step_end hook.
     """
-    llm = self._make_llm(self._SIMULATION_TEMPERATURE)
+    llm = self._simulation_llm or self._make_llm(self._SIMULATION_TEMPERATURE)
 
-    # Shared state dict across steps
-    pending: dict = {}
-    step_counter: list[int] = [0]
+    pending: StepData | None = None
+    step_count = 0
+    prompt = json.dumps({"system": behavior_prompt, "task": task}, ensure_ascii=False)
 
-    def _on_new_step(
+    async def _on_new_step(
       browser_state: BrowserStateSummary,
       agent_output: AgentOutput,
       step_n: int,
     ) -> None:
-      """Before action execution: record screenshot, reasoning, and action type."""
-      action_name, action_selector, action_value = _extract_action(agent_output)
-      pending.update(
-        {
-          "step": step_n,
-          "screenshot_b64": browser_state.screenshot or "",
-          "url": browser_state.url,
-          "title": browser_state.title,
-          "reasoning": (
-            agent_output.thinking
-            or agent_output.evaluation_previous_goal
-            or agent_output.next_goal
-            or ""
-          ),
-          "action_type": action_name,
-          "action_selector": action_selector,
-          "action_value": action_value,
-          "errors": list(browser_state.browser_errors),
-        }
+      nonlocal pending
+      action_name, selector, value = _extract_action(agent_output)
+      html, elements = await _get_page_data(agent)
+      screenshot = await get_storage_service().save_step_screenshot_async(
+        browser_state.screenshot or "", elements
       )
-      step_counter[0] = step_n
+      errors = list(browser_state.browser_errors)
+      if not screenshot:
+        errors.append(
+          "Screenshot upload failed"
+          if browser_state.screenshot
+          else "No screenshot captured"
+        )
+      pending = StepData(
+        step=step_count + 1,
+        html=html,
+        screenshot=screenshot,
+        reasoning=agent_output.thinking
+        or agent_output.evaluation_previous_goal
+        or agent_output.next_goal
+        or "",
+        full_prompt=prompt,
+        action_type=action_name,
+        action_selector=selector,
+        action_value=value,
+        action_result="",
+        errors=errors,
+        tab_url=browser_state.url,
+        tab_title=browser_state.title,
+      )
 
     async def _on_step_end(agent: browser_use.Agent) -> None:
-      """After action execution: collect HTML, annotated screenshot URL, and result to complete StepData."""
-      if not pending:
-        return
+      """Record failures even when the model never returned a valid action."""
+      nonlocal pending, step_count
+      step_count += 1
+      if pending is None:
+        # A model timeout or malformed response bypasses the action callback.
+        # Only attach evidence from this step, never a previous step's image.
+        history = agent.history.history
+        state = history[-1].state if len(history) == step_count else None
+        image = state.get_screenshot() if state else None
+        screenshot = (
+          await get_storage_service().save_step_screenshot_async(image, [])
+          if image
+          else ""
+        )
+        pending = StepData(
+          step=step_count,
+          html="",
+          screenshot=screenshot,
+          tab_url=state.url if state else "",
+          tab_title=state.title if state else "",
+          reasoning="",
+          full_prompt=prompt,
+          action_type="error",
+          action_selector=None,
+          action_value=None,
+          action_result="",
+          errors=["Browser step produced no action"],
+        )
+      results = agent.state.last_result or []
+      if results:
+        pending.action_result = results[-1].extracted_content or ""
+        pending.errors.extend(r.error for r in results if r.error)
+      await on_step(pending)
+      pending = None
 
-      # Fetch HTML and [data-index] element bboxes from Playwright
-      raw_html, elements = await _get_page_data(agent)
+    async def _open_target(agent: browser_use.Agent) -> None:
+      if step_count == 0:
+        if self._prepare_session:
+          await self._prepare_session(agent.browser_session)
+        else:
+          await agent.browser_session.navigate_to(url)
 
-      # Delegate annotation and upload to StorageService
-      screenshot_url = await get_storage_service().save_step_screenshot_async(
-        pending["screenshot_b64"], elements
-      )
+    profile = self._browser_profile()
+    if self._allowed_host:
+      profile.allowed_domains = [self._allowed_host]
+    tools = None
+    if self._observation_only or self._prepare_session:
+      tools = browser_use.Tools()
+      allowed = {"scroll", "done"}
+      if not self._observation_only:
+        allowed.update({"click", "input", "select_dropdown", "dropdown_options"})
+      for name in list(tools.registry.registry.actions):
+        if name not in allowed:
+          tools.exclude_action(name)
 
-      # Retrieve the latest execution result from history
-      action_result = ""
-      errors: list[str] = list(pending.get("errors", []))
-      if agent.history.history:
-        latest = agent.history.history[-1]
-        if latest.result:
-          last_result = latest.result[-1]
-          action_result = last_result.extracted_content or ""
-          if last_result.error:
-            errors.append(last_result.error)
-
-      step_data = StepData(
-        step=pending["step"],
-        html=raw_html,
-        screenshot=screenshot_url,
-        reasoning=pending["reasoning"],
-        full_prompt=pending.get("full_prompt", ""),
-        action_type=pending["action_type"],
-        action_selector=pending["action_selector"],
-        action_value=pending["action_value"],
-        action_result=action_result,
-        errors=errors,
-        tab_url=pending["url"],
-        tab_title=pending["title"],
-      )
-      pending.clear()
-      await on_step(step_data)
-
+    open_target = bool(
+      self._allowed_host or self._observation_only or self._prepare_session
+    )
     agent = browser_use.Agent(
       task=task,
       llm=llm,
-      browser_profile=self._browser_profile(),
-      llm_timeout=150 if settings.LLM_PROVIDER == "ollama" else None,
+      browser_profile=profile,
+      tools=tools,
+      max_actions_per_step=1,
+      llm_timeout=150 if llm.provider == "ollama" else None,
+      directly_open_url=not open_target,
+      use_judge=self._simulation_llm is None,
       override_system_message=behavior_prompt,
       register_new_step_callback=_on_new_step,
     )
 
     result = await agent.run(
       max_steps=max_steps,
+      on_step_start=_open_target if open_target else None,
       on_step_end=_on_step_end,
     )
 
@@ -359,6 +446,8 @@ def _extract_action(
     value = str(params["query"])
   elif "value" in params:
     value = str(params["value"])
+  elif params:
+    value = json.dumps(params, ensure_ascii=False)
 
   return (action_name, selector, value)
 

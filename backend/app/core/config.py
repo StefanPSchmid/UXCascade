@@ -40,7 +40,15 @@ class Settings(BaseSettings):
   LLM_MODEL: str = ""
   LLM_BASE_URL: str = "http://localhost:11434"
   OLLAMA_NUM_CTX: int = Field(default=16384, gt=0)
-  ANTHROPIC_API_KEY: str = Field(default="")
+  ANTHROPIC_API_KEY: str = Field(default="", repr=False)
+  # Standalone simulations select their own provider independently of the server.
+  OPENAI_API_KEY: str = Field(default="", repr=False)
+  OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+  GEMINI_API_KEY: str = Field(default="", repr=False)
+  OPENROUTER_API_KEY: str = Field(default="", repr=False)
+  COMPATIBLE_API_KEY: str = Field(default="", repr=False)
+  COMPATIBLE_BASE_URL: str = ""
+  COMPATIBLE_OUTPUT_MODE: Literal["schema", "prompt"] = "schema"
 
   def model_for(self, anthropic_default: str) -> str:
     if self.LLM_PROVIDER == "ollama":

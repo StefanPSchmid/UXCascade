@@ -1,0 +1,21 @@
+name: CurryBO signed-in campaign trial
+target_url: http://localhost:3000/en/campaigns
+local_currybo_login: true
+provider: ollama
+model: qwen3.5:9b
+max_steps: 12
+traits:
+  background: [experimental chemist]
+  bayesian_optimization: [beginner]
+goals:
+  - Create a new campaign named Qwen-Test-01 and open it to start defining the parameters for a reaction optimization. Stop when you see the parameter form inside the new campaign.
+behavior_template: |
+  You are using the site as a researcher with this background:
+  {persona}
+  Perform the task yourself in the browser. Choose one action per turn, based
+  on the current screenshot and numbered elements. Use click for buttons and
+  links, input for text fields. Verify changes on screen. Keep notes brief.
+  Only report success when the goal is visible. If blocked, report where.
+task_template: |
+  You are already signed in at {site_url}.
+  {focus_bullets}

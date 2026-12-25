@@ -41,21 +41,28 @@ class SimulationRunner:
     self._session_factory = session_factory
     self._ws_manager = ws_manager
 
-  async def run(self, experiment: Experiment) -> None:
+  async def run(
+    self,
+    experiment: Experiment,
+    *,
+    repetitions: int = PersonaMatrix.AGENTS_PER_PERSONA,
+    sequential: bool = False,
+    annotate: bool = True,
+  ) -> dict[str, str]:
     """
-    Run simulations for all persona × goal combinations in the experiment in parallel.
+    Run the persona × goal matrix and return failures by run ID.
+    The web workflow continues to annotation. Standalone simulations can finish here.
 
     Parameters
     ----------
     experiment:
         The experiment entity to execute
     """
+    personas = PersonaMatrix(experiment.traits).generate(repetitions)
     experiment.start()
     await self._experiment_repo.save(experiment)
 
-    personas = PersonaMatrix(experiment.traits).generate()
-
-    tasks = []
+    runs = []
     for persona in personas:
       # Inject the URL into the persona so SimulationAgent can access it
       persona.traits["_url"] = experiment.target_url
@@ -68,33 +75,32 @@ class SimulationRunner:
         )
         await self._run_repo.save(agent_run)
 
-        tasks.append(
-          asyncio.create_task(
-            self._run_single_agent(experiment=experiment, agent_run=agent_run)
-          )
-        )
+        runs.append(agent_run)
 
-    # Run all agents in parallel (exceptions are captured via return_exceptions)
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    failures: dict[str, str] = {}
 
-    # Log any per-task exceptions
-    has_error = False
-    for i, result in enumerate(results):
-      if isinstance(result, Exception):
-        has_error = True
-        logger.exception(
-          "Agent task %d/%d failed for experiment %s",
-          i + 1,
-          len(results),
-          experiment.id,
-          exc_info=result,
-        )
+    async def execute(run: AgentRun) -> None:
+      try:
+        await self._run_single_agent(experiment, run)
+      except Exception as exc:
+        # Provider exception messages can contain credentials or request bodies.
+        failures[run.id] = type(exc).__name__
+        logger.exception("AgentRun %s failed", run.id)
 
-    if has_error:
-      experiment.fail()
+    if sequential:
+      for run in runs:
+        await execute(run)
     else:
+      await asyncio.gather(*(execute(run) for run in runs))
+
+    if failures:
+      experiment.fail()
+    elif annotate:
       experiment.mark_annotating()
+    else:
+      experiment.complete()
     await self._experiment_repo.save(experiment)
+    return failures
 
   async def _run_single_agent(
     self,
@@ -127,14 +133,7 @@ class SimulationRunner:
           on_snapshot=_emit_snapshot,
         )
         agent_run.complete(success=success)
-      except Exception as exc:
-        logger.exception(
-          "AgentRun %s failed (experiment=%s goal=%r): %s",
-          agent_run.id,
-          experiment.id,
-          agent_run.goal,
-          exc,
-        )
+      except (Exception, asyncio.CancelledError):
         agent_run.fail()
         raise
       finally:
