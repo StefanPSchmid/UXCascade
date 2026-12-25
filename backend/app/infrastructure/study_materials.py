@@ -53,9 +53,14 @@ def digest(text: str) -> str:
 
 
 def instructions(files: dict[str, Path], mode: EntryMode) -> str:
+  if not files:
+    return ""
   lines = [
     "Available study files: " + ", ".join(files) + ".",
-    "Use read_material to inspect a file. You can type values one cell at a time using input.",
+    "Tools are actions, never text to type on the page. Example action: "
+    + json.dumps({"read_material": {"filename": next(iter(files))}}),
+    "TSV previews have up to 10 data rows. Use page 2 and later for more rows. Copy and upload always transfer the whole file.",
+    "Use read_material to inspect a file. Use input only for text to enter in a numbered field. Use only visible element indices.",
   ]
   if mode == "manual":
     lines.append("Enter each cell manually. No bulk transfers are available.")
@@ -70,6 +75,10 @@ def instructions(files: dict[str, Path], mode: EntryMode) -> str:
 
 class FileChoice(BaseModel):
   filename: str = Field(description="Exact supplied filename, without a path")
+
+
+class ReadChoice(FileChoice):
+  page: int = Field(default=1, ge=1, description="TSV preview page, starting at 1")
 
 
 class FieldChoice(BaseModel):
@@ -114,12 +123,25 @@ def register_material_tools(
       raise ValueError("Choose one of the supplied filenames")
     return files[name]
 
-  @tools.action("Read a supplied study file.", param_model=FileChoice)
-  async def read_material(params: FileChoice):
+  @tools.action("Read a supplied study file.", param_model=ReadChoice)
+  async def read_material(params: ReadChoice):
     text = resolve(params.filename).read_text(encoding="utf-8")
+    page = params.page
+    lines = text.splitlines(keepends=True)
+    label = f"Read {params.filename}"
+    if params.filename.lower().endswith(".tsv") and len(lines) > 11:
+      count = len(lines) - 1
+      total = (count + 9) // 10
+      if page > total:
+        return ActionResult(error=f"Choose page 1 to {total}")
+      label += f", page {page} of {total} ({count} rows)"
+      start = 1 + (page - 1) * 10
+      text = label + "\n" + lines[0] + "".join(lines[start : start + 10])
+    elif page != 1:
+      return ActionResult(error="This file has one page")
     return ActionResult(
       extracted_content=text,
-      long_term_memory=f"Read {params.filename}",
+      long_term_memory=label,
       include_extracted_content_only_once=True,
     )
 

@@ -1,4 +1,4 @@
-# Phase 2 study setup. Resolve paths relative to this YAML. Run prepare_currybo.py first.
+# Scientific study setup. Resolve paths relative to this YAML. Run prepare_currybo.py first.
 denmark_lab_update_file: currybo-study/after-round-3.md
 name: CPA generality study
 target_url: http://localhost:3000/en
@@ -7,9 +7,10 @@ provider: ollama
 model: qwen3.5:9b
 # Provisional budget for one session, including individual cell entry.
 max_steps: 250
-traits:
-  background: [experimental chemist]
-  bayesian_optimization: [beginner]
+study_history_items: 8
+personas_file: currybo-study/personas.yaml
+profiles: [P1, P2, P3, P4]
+debrief_file: currybo-study/debrief.md
 brief_file: currybo-study/brief.md
 initial_files:
   - ../../output/currybo-denmark/initial/options.tsv
@@ -17,10 +18,18 @@ initial_files:
 # choice, manual, clipboard, or upload
 entry_mode: choice
 behavior_template: |
-  You are a chemist using CurryBO for the first time.
+  You are a chemist using CurryBO for the first time. You understand
+  stereoselectivity and can read molecular structures.
   {persona}
+  Work from this experience without deliberately making mistakes or
+  assuming that a feature exists. Keep each action description brief.
   Choose your own route. Use the screenshot and numbered elements to decide
-  on one action at a time. Check the effect of your actions. If you cannot
+  on one action at a time. Copy the full element index from the current
+  browser state, including all digits. Indices change when the page changes.
+  Use click for buttons and links. To enter text use input with both
+  index and text. Make routine choices yourself. Never invent measurements.
+  Use done to finish. Set success to false if any part is unfinished.
+  Call file and lab tools directly as actions. Check each outcome. If you cannot
   continue, describe what you tried and where you stopped.
 task_template: |
   You are signed in at {site_url}.

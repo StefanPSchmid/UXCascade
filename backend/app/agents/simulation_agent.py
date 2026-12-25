@@ -147,7 +147,12 @@ class SimulationAgent:
     """
     # Extract site_name from the experiment URL
     site_name = self._extract_site_name(agent_run.persona)
-    behavior_prompt = self.behavior_template.format(persona=agent_run.persona.to_text())
+    visible = agent_run.persona.model_copy(
+      update={
+        "traits": {k: v for k, v in agent_run.persona.traits.items() if k != "_url"}
+      }
+    )
+    behavior_prompt = self.behavior_template.format(persona=visible.to_text())
     task = self.task_template.format(
       site_name=site_name,
       site_url=self._get_experiment_url(agent_run),

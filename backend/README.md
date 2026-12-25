@@ -374,3 +374,39 @@ Interactive docs (Swagger UI) are at [http://localhost:8000/docs](http://localho
 |------|---------|-------------|
 | ruff | `ruff` | Fast linter + formatter (Rust-based, indent: 2 spaces) |
 | ty | `ty` | Fast type checker (Rust-based, Astral, beta) |
+
+### Chemist personas and retrospective debrief
+
+The [study plan](experiments/currybo-study.yaml) selects four [chemist profiles](experiments/currybo-study/personas.yaml).
+P1 is the reference. P2 changes lab experience, P3 changes Bayesian optimization experience and P4 changes scientific software familiarity.
+The profiles are design probes. Treat observed differences as exploratory, since these backgrounds do not establish human expertise or typical behavior.
+The default launches one session per profile. Set `profiles: [P1]` for one pilot. Set `repetitions` for repeated trials.
+For comparisons, interleave profile order across plans, use the same release and step budget, and report repeated runs within model and persona.
+
+The runner uses the existing persona matrix with one composite trait per profile. It stores the resolved profiles in the manifest, opening instructions in `<run-id>.prompts.json` and a frozen copy of [the debrief](experiments/currybo-study/debrief.md) under `review_inputs/`.
+The browser never receives analyst questions. After a run, use the experiment UUID printed by the CLI.
+
+```bash
+LLM_PROVIDER=ollama LLM_MODEL=qwen3.5:9b uv run --locked python review_study.py <experiment-uuid>
+```
+
+This separate local inference reads actions, outcomes and errors in windows of up to twelve steps, split at the scope update.
+Review `<run-id>.debrief.json` as a reconstruction from text. The reviewer may be different from the actor.
+It has no image input. It cannot verify chemical drawings or prove a feature is missing.
+The evidence for those questions is in the recorded screens and requires human inspection.
+A debrief uses the local model digest and temperature zero. Its failure leaves browser traces intact.
+
+For study sessions with Ollama the adapter constrains integer action indices to
+the numbered elements in the most recent browser observation when that list
+is present. It neither chooses a target nor retries failed actions. This
+changes the action space. Record the manifest flag and avoid pooling earlier
+unconstrained trials with these runs. Other providers may handle invalid
+indices differently.
+
+The study plan limits the prompt to eight history items using browser-use's
+history setting. The runner persists every step. An agent can read TSV
+previews ten data rows at a time with the optional `page` argument. Copy
+and upload transfer the entire file. The study also records the agent's
+stated next goal and the selected element's accessible name and placeholder
+when available. This metadata describes the observation before execution.
+The element can change while a model is choosing its action.

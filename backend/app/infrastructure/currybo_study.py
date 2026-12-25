@@ -158,6 +158,7 @@ class Study:
   imines: Path
   directory: Path
   start_url: str = LOCAL_HOME
+  history_items: int | None = None
 
 
 class StudySession:
@@ -172,7 +173,27 @@ class StudySession:
     self.completion_steps: list[int] = []
     self.release_step: int | None = None
     self.first_campaign_step: int | None = None
+    self.setup_step: int | None = None
+    self.expansion_step: int | None = None
     self.observations: list[dict] = []
+    self.context: dict[str, dict] = {}
+
+  def record_target(
+    self, step: int, selector: str | None, nodes: dict, goal: str | None
+  ) -> None:
+    """Save limited pre-action evidence, including unresolved model targets."""
+    match = re.fullmatch(r"\[data-index='([0-9]+)'\]", selector or "")
+    item = {"reported_goal": (goal or "")[:320]}
+    if match:
+      node = nodes.get(int(match[1]))
+      item["index_found"] = node is not None
+      if node is not None:
+        attrs = node.attributes or {}
+        item["tag"] = node.tag_name
+        if attrs.get("type") != "password":
+          item["name"] = (getattr(node.ax_node, "name", "") or "")[:100]
+          item["placeholder"] = attrs.get("placeholder", "")[:100]
+    self.context[str(step)] = item
 
   async def _campaign(self, session: BrowserSession) -> int | None:
     url = urlsplit(await session.get_current_page_url())
@@ -222,6 +243,10 @@ class StudySession:
       if runs and self.first_campaign_step is None:
         self.first_campaign_step = step
       current.observe(campaign, runs)
+    if current.setup_verified and self.setup_step is None:
+      self.setup_step = step
+    if current.expanded and self.expansion_step is None:
+      self.expansion_step = step
     if current.rounds > len(self.completion_steps):
       self.completion_steps.append(step)
     update = None
@@ -244,6 +269,8 @@ class StudySession:
     report = {
       "campaign_id": current.campaign_id,
       "first_campaign_step": self.first_campaign_step,
+      "setup_step": self.setup_step,
+      "expansion_step": self.expansion_step,
       "verified_rounds": current.rounds,
       "batches": [
         {"parent": b.parent, "child": b.child, "verified_step": s}
@@ -254,6 +281,7 @@ class StudySession:
       "latest_estimate": current.estimate,
       "interpretation_requires_review": True,
       "observations": self.observations,
+      "browser_context": self.context,
     }
     temp = self.path.with_suffix(".tmp")
     temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

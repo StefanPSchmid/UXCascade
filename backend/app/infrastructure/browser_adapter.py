@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -30,6 +31,47 @@ if TYPE_CHECKING:
   from browser_use.browser.views import BrowserStateSummary
 
 
+def _study_indices(schema: dict, messages: list) -> list[int]:
+  """Restrict study actions to the IDs in browser-use's latest displayed element list.
+
+  The observation is already sent to the model. Do not select, repair or retry
+  an action. browser-use still validates the live target at execution time.
+  """
+  definitions = list(schema.get("$defs", {}).values()) + [schema]
+  if not any("measure_reaction" in item.get("properties", {}) for item in definitions):
+    return []
+  for message in reversed(messages):
+    get = (
+      message.get if isinstance(message, dict) else lambda k: getattr(message, k, None)
+    )
+    if get("role") != "user":
+      continue
+    text = get("content") or ""
+    if not isinstance(text, str) or "<browser_state>" not in text:
+      continue
+    state = text.rsplit("<browser_state>", 1)[-1].partition("</browser_state>")[0]
+    if "Interactive elements" not in state:
+      return []
+    ids = sorted(
+      {
+        int(i)
+        for i in re.findall(
+          r"\[(\d{1,9})\]<[a-zA-Z]", state.split("Interactive elements", 1)[1]
+        )
+      }
+    )
+    if ids:
+      for item in definitions:
+        index = item.get("properties", {}).get("index", {})
+        if index.get("type") == "integer":
+          index["enum"] = ids
+        for variant in index.get("anyOf", []):
+          if variant.get("type") == "integer":
+            variant["enum"] = ids
+    return ids
+  return []
+
+
 class _ActionClient(AsyncClient):
   async def chat(self, *args, **kwargs):
     # browser-use 0.11 emits "min_items", which Ollama ignores. Each
@@ -40,6 +82,7 @@ class _ActionClient(AsyncClient):
       if action.get("type") == "array":
         action.pop("min_items", None)
         action.update(minItems=1, maxItems=1)
+        _study_indices(schema, kwargs.get("messages", []))
     # This is a top-level Ollama flag, not an item in ollama_options.
     kwargs.setdefault("think", False)
     return await super().chat(*args, **kwargs)
@@ -195,6 +238,11 @@ class BrowserUseAdapter(BrowserPort):
       task += "\nUse measure_reaction(catalyst, imine, thiol) for one recommended SMILES combination at a time. Enter each result yourself in CurryBO."
     prompt = json.dumps({"system": behavior_prompt, "task": task}, ensure_ascii=False)
 
+    if study and self._study:
+      (self._study.directory / f"{run_id}.prompts.json").write_text(
+        prompt, encoding="utf-8"
+      )
+
     async def _on_new_step(
       browser_state: BrowserStateSummary,
       agent_output: AgentOutput,
@@ -202,6 +250,13 @@ class BrowserUseAdapter(BrowserPort):
     ) -> None:
       nonlocal pending
       action_name, selector, value = _extract_action(agent_output)
+      if study:
+        study.record_target(
+          step_count + 1,
+          selector,
+          browser_state.dom_state.selector_map,
+          agent_output.next_goal,
+        )
       html, elements = await _get_page_data(agent)
       screenshot = await get_storage_service().save_step_screenshot_async(
         browser_state.screenshot or "", elements
@@ -326,6 +381,7 @@ class BrowserUseAdapter(BrowserPort):
       browser_profile=profile,
       tools=tools,
       max_actions_per_step=1,
+      max_history_items=self._study.history_items if self._study else None,
       llm_timeout=150 if llm.provider == "ollama" else None,
       directly_open_url=not open_target,
       use_judge=self._simulation_llm is None,

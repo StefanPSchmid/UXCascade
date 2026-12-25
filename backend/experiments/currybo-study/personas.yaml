@@ -1,0 +1,18 @@
+# Each profile describes a chemist. Each comparison changes one background
+# dimension relative to P1. IDs stay in the research record.
+P1:
+  lab: You have two years of experience running asymmetric synthesis experiments.
+  optimization: You have planned screens by varying conditions manually. You have not used Bayesian optimization.
+  software: You use spreadsheets and a chemical structure editor for experiments.
+P2:
+  lab: You have ten years of experience running asymmetric synthesis experiments.
+  optimization: You have planned screens by varying conditions manually. You have not used Bayesian optimization.
+  software: You use spreadsheets and a chemical structure editor for experiments.
+P3:
+  lab: You have two years of experience running asymmetric synthesis experiments.
+  optimization: You have run iterative Bayesian optimization campaigns and interpreted predictions and uncertainty.
+  software: You use spreadsheets and a chemical structure editor for experiments.
+P4:
+  lab: You have two years of experience running asymmetric synthesis experiments.
+  optimization: You have planned screens by varying conditions manually. You have not used Bayesian optimization.
+  software: You routinely use cheminformatics notebooks, SMILES tables and interactive reaction dashboards.

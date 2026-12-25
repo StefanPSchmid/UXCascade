@@ -5,6 +5,7 @@ import unittest
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import yaml
@@ -190,6 +191,18 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       p.measure(12, self.runs, self.points[0])
     self.assertEqual(p.rounds, 0)
 
+  def test_pre_action_context_distinguishes_placeholder_from_value(self):
+    field = SimpleNamespace(
+      tag_name="input",
+      attributes={"placeholder": "Trial", "value": "private"},
+      ax_node=None,
+    )
+    self.session.record_target(4, "[data-index='7']", {7: field}, "Name the project")
+    self.session.record_target(5, "[data-index='8']", {7: field}, None)
+    self.assertEqual(self.session.context["4"]["placeholder"], "Trial")
+    self.assertNotIn("private", str(self.session.context))
+    self.assertFalse(self.session.context["5"]["index_found"])
+
   async def test_study_checks_the_configured_origin_only(self):
     home = "http://localhost:3100/en"
     plan = study.Study(self.lab, "Expand", self.plan.imines, self.root, home)
@@ -286,6 +299,9 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
 
   def test_config_excludes_other_materials(self):
     plan = yaml.safe_load((ROOT / "experiments/currybo-study.yaml").read_text())
+    for name in ("personas_file", "profiles", "debrief_file"):
+      plan.pop(name)
+    plan["traits"] = {"background": ["chemist"]}
     for name in (
       "brief.md",
       "later.md",

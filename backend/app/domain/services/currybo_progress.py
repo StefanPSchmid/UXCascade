@@ -47,6 +47,7 @@ class CampaignProgress:
     self.completed: list[Batch] = []
     self.pending: Batch | None = None
     self.expected = lab.seeds.copy()
+    self.setup_verified = False
     self.expanded = False
     self._premature_children: set[int] = set()
     self.status = "awaiting_campaign"
@@ -119,6 +120,7 @@ class CampaignProgress:
         self._premature_children.update(child.id for child in children)
       self.status = "awaiting_expansion" if self.rounds == 3 else "scope_mismatch"
       return
+    self.setup_verified = True
     if self.rounds >= 3:
       self.expanded = True
     if parent.estimate:

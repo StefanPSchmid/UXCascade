@@ -14,7 +14,7 @@ from app.domain.entities.experiment import AgentRun
 from app.domain.value_objects.persona import Persona
 from app.infrastructure.study_materials import (
   FieldChoice,
-  FileChoice,
+  ReadChoice,
   UploadChoice,
   instructions,
   register_material_tools,
@@ -29,6 +29,9 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
     self.addCleanup(folder.cleanup)
     self.root = Path(folder.name)
     self.plan = yaml.safe_load((ROOT / "experiments/currybo-study.yaml").read_text())
+    for name in ("personas_file", "profiles", "debrief_file"):
+      self.plan.pop(name)
+    self.plan["traits"] = {"background": ["chemist"]}
     self.plan.pop("denmark_lab_update_file")
     self.plan.update(brief_file="brief.md", initial_files=["input.tsv"])
     self.brief = self.root / "brief.md"
@@ -123,12 +126,12 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_only_declared_files_and_selected_fields(self):
     actions = self.tools("choice")
-    file = FileChoice(filename="input.tsv")
+    file = ReadChoice(filename="input.tsv")
     read = await actions["read_material"](file)
     self.assertEqual(read.extracted_content, self.table)
     for name in ("later.tsv", "../input.tsv", str(self.data)):
       with self.assertRaises(ValueError):
-        await actions["read_material"](FileChoice(filename=name))
+        await actions["read_material"](ReadChoice(filename=name))
     session = AsyncMock()
     session.agent_focus_target_id = "tab"
     session.get_current_page_url.return_value = "http://localhost:3000/en"
@@ -162,3 +165,13 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ValueError):
       await actions["upload_material"](attach, session)
     send.DOM.setFileInputFiles.assert_awaited_once()
+
+  async def test_paged_material_preview(self):
+    self.data.write_text("Header\n" + "".join(f"row{n}\n" for n in range(1, 24)))
+    actions = self.tools("choice")
+    first = await actions["read_material"](ReadChoice(filename="input.tsv"))
+    self.assertIn("page 1 of 3", first.extracted_content)
+    self.assertNotIn("row11", first.extracted_content)
+    last = await actions["read_material"](ReadChoice(filename="input.tsv", page=3))
+    self.assertIn("Header\nrow21\nrow22\nrow23", last.extracted_content)
+    self.assertEqual(len(self.data.read_text().splitlines()), 24)

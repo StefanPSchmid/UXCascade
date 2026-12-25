@@ -26,6 +26,7 @@ from pydantic import (
   PositiveInt,
   PrivateAttr,
   StringConstraints,
+  TypeAdapter,
   ValidationError,
   model_validator,
 )
@@ -60,6 +61,16 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Values = Annotated[list[Text], Field(min_length=1)]
 
 
+class ChemistProfile(BaseModel):
+  model_config = ConfigDict(extra="forbid", strict=True)
+  lab: Text
+  optimization: Text
+  software: Text
+
+  def description(self) -> str:
+    return " ".join((self.lab, self.optimization, self.software))
+
+
 class ExperimentConfig(BaseModel):
   """Only public, replayable configuration goes in the manifest."""
 
@@ -76,6 +87,9 @@ class ExperimentConfig(BaseModel):
   local_currybo_login: bool = False
   entry_mode: EntryMode = "choice"
   denmark_lab_update_file: Text | None = None
+  study_history_items: int | None = Field(default=None, ge=6)
+  _profiles: dict[str, str] = PrivateAttr(default_factory=dict)
+  _debrief: str = PrivateAttr(default="")
   _lab: CurryBOLab | None = PrivateAttr(default=None)
   _update: str = PrivateAttr(default="")
   _imines: str = PrivateAttr(default="")
@@ -95,6 +109,30 @@ class ExperimentConfig(BaseModel):
       plan["provider"] = provider
     if model:
       plan["model"] = model
+    descriptions = {}
+    if "personas_file" in plan or "profiles" in plan:
+      if "traits" in plan:
+        raise ValueError("Choose either traits or a list of profiles")
+      source = plan.pop("personas_file", None)
+      if (
+        not isinstance(source, str)
+        or Path(source).is_absolute()
+        or Path(source).suffix not in (".yaml", ".yml")
+      ):
+        raise ValueError("Use a relative YAML file for personas_file")
+      profiles = TypeAdapter(dict[Text, ChemistProfile]).validate_python(
+        yaml.safe_load((path.parent / source).read_text(encoding="utf-8"))
+      )
+      selected = TypeAdapter(Values).validate_python(
+        plan.pop("profiles", list(profiles)), strict=True
+      )
+      if len(set(selected)) != len(selected) or not set(selected) <= profiles.keys():
+        raise ValueError("Choose distinct named chemist profiles")
+      descriptions = {name: profiles[name].description() for name in selected}
+      plan["traits"] = {"chemist_profile": list(descriptions.values())}
+    debrief = plan.pop("debrief_file", None)
+    if debrief is not None and not isinstance(debrief, str):
+      raise ValueError("Expected a text file in debrief_file")
     if "brief_file" in plan:
       if "goals" in plan:
         raise ValueError("Choose either brief_file or goals")
@@ -108,6 +146,9 @@ class ExperimentConfig(BaseModel):
     if "entry_mode" in plan and not files:
       raise ValueError("entry_mode requires initial_files")
     config = cls.model_validate(plan)
+    config._profiles = descriptions
+    if debrief is not None:
+      config._debrief = read_input(path.parent, debrief, brief=True)
     if files and config.observation_only:
       raise ValueError("Initial file interactions require observation_only: false")
     for relative in files:
@@ -135,6 +176,15 @@ class ExperimentConfig(BaseModel):
         config._imines = read_input(folder / "after-round-3", "options.tsv")
     return config
 
+  def review_inputs(self, directory: Path) -> dict:
+    metadata = {}
+    if self._profiles:
+      metadata["profiles"] = self._profiles
+    if self._debrief:
+      snapshot_files(directory / "review_inputs", {"debrief.md": self._debrief})
+      metadata["debrief_sha256"] = digest(self._debrief)
+    return metadata
+
   def prepare_study(self, directory: Path) -> Study | None:
     if not self.denmark_lab_update_file:
       return None
@@ -143,7 +193,12 @@ class ExperimentConfig(BaseModel):
     filename = "additional-imines.tsv"
     files = snapshot_files(directory / "delayed", {filename: self._imines})
     return Study(
-      self._lab, self._update, files[filename], directory, str(self.target_url)
+      self._lab,
+      self._update,
+      files[filename],
+      directory,
+      str(self.target_url),
+      self.study_history_items,
     )
 
   @property
@@ -265,8 +320,10 @@ async def execute(
   print(f"Experiment records: {directory}", flush=True)
   write_json(directory / "manifest.json", manifest)
   try:
+    manifest.update(config.review_inputs(directory))
     study = config.prepare_study(directory)
     if study:
+      manifest["ollama_study_index_constraint"] = config.provider == "ollama"
       manifest["after_round_3"] = {
         "brief": study.update,
         "file": study.imines.name,
@@ -349,6 +406,9 @@ async def execute(
           )
           summary["verified_rounds"] = progress.get("verified_rounds")
           summary["interpretation_requires_review"] = True
+          summary["success_without_verified_batches"] = bool(
+            run.success and progress.get("verified_rounds") != 5
+          )
         summaries.append(summary)
         print(json.dumps(summary))
       incomplete = (
