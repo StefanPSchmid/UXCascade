@@ -106,6 +106,15 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
     self.assertIn("new imines", last)
     self.assertNotIn("private", first)
     self.assertNotIn("file payload", str(compact_event(events[0])))
+    self.assertIn("delivered successfully", first)
+    self.assertIn(
+      "page 2 of 5",
+      compact_event(
+        event(
+          3, "read_material", result="Read options.tsv, page 2 of 5 (43 rows)\nprivate"
+        )
+      )["result"],
+    )
     self.assertEqual(result["windows"][0]["rejected_citations"], 1)
     self.assertEqual(result["windows"][1]["items"], [item])
 

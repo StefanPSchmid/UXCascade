@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -77,7 +78,15 @@ def compact_event(event: EventSnapshot) -> dict:
   action = event.action
   result = event.action_result
   if action.type == "read_material" and not event.errors:
-    result = "Material response omitted" if result else "No recorded material response"
+    if result:
+      label = re.search(
+        r"page [0-9]+ of [0-9]+ \([0-9]+ rows\)", result.splitlines()[0]
+      )
+      result = "File content delivered successfully to the agent"
+      if label:
+        result += " · " + label.group(0)
+    else:
+      result = "No recorded material response"
   return {
     "step": event.step,
     "page": urlsplit(event.tab_metadata.url).path,

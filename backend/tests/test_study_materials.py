@@ -126,12 +126,12 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_only_declared_files_and_selected_fields(self):
     actions = self.tools("choice")
-    file = ReadChoice(filename="input.tsv")
+    file = ReadChoice(filename="input.tsv", page=1)
     read = await actions["read_material"](file)
     self.assertEqual(read.extracted_content, self.table)
     for name in ("later.tsv", "../input.tsv", str(self.data)):
       with self.assertRaises(ValueError):
-        await actions["read_material"](ReadChoice(filename=name))
+        await actions["read_material"](ReadChoice(filename=name, page=1))
     session = AsyncMock()
     session.agent_focus_target_id = "tab"
     session.get_current_page_url.return_value = "http://localhost:3000/en"
@@ -169,9 +169,12 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
   async def test_paged_material_preview(self):
     self.data.write_text("Header\n" + "".join(f"row{n}\n" for n in range(1, 24)))
     actions = self.tools("choice")
-    first = await actions["read_material"](ReadChoice(filename="input.tsv"))
+    first = await actions["read_material"](ReadChoice(filename="input.tsv", page=1))
     self.assertIn("page 1 of 3", first.extracted_content)
     self.assertNotIn("row11", first.extracted_content)
+    self.assertIn('"page": 2', first.extracted_content)
+    with self.assertRaises(ValueError):
+      ReadChoice.model_validate({"filename": "input.tsv"})
     last = await actions["read_material"](ReadChoice(filename="input.tsv", page=3))
     self.assertIn("Header\nrow21\nrow22\nrow23", last.extracted_content)
     self.assertEqual(len(self.data.read_text().splitlines()), 24)

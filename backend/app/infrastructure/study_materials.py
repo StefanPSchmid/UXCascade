@@ -57,11 +57,12 @@ def instructions(files: dict[str, Path], mode: EntryMode) -> str:
     return ""
   lines = [
     "Available study files: " + ", ".join(files) + ".",
-    "Tools are actions, never text to type on the page. Example action: "
-    + json.dumps({"read_material": {"filename": next(iter(files))}}),
-    "TSV previews have up to 10 data rows. Use page 2 and later for more rows. Copy and upload always transfer the whole file.",
-    "Use read_material to inspect a file. Use input only for text to enter in a numbered field. Use only visible element indices.",
+    "Use the browser for the task. Tools are separate actions. Never type a tool name in a form.",
+    "Use input with an element index and text to enter data. Copy indices exactly from this screen.",
+    "Files are ready to use. Optional read_material(filename, page) previews 10 TSV rows at a time starting at page 1. Previewing a file does not enter it into the website.",
   ]
+  if mode != "manual":
+    lines.append("Bulk transfers include the entire file without previewing any pages.")
   if mode == "manual":
     lines.append("Enter each cell manually. No bulk transfers are available.")
   if mode in ("choice", "clipboard"):
@@ -78,7 +79,7 @@ class FileChoice(BaseModel):
 
 
 class ReadChoice(FileChoice):
-  page: int = Field(default=1, ge=1, description="TSV preview page, starting at 1")
+  page: int = Field(ge=1, description="TSV preview page, starting at 1")
 
 
 class FieldChoice(BaseModel):
@@ -135,6 +136,10 @@ def register_material_tools(
       if page > total:
         return ActionResult(error=f"Choose page 1 to {total}")
       label += f", page {page} of {total} ({count} rows)"
+      if page < total:
+        label += ". Next page action: " + json.dumps(
+          {"read_material": {"filename": params.filename, "page": page + 1}}
+        )
       start = 1 + (page - 1) * 10
       text = label + "\n" + lines[0] + "".join(lines[start : start + 10])
     elif page != 1:

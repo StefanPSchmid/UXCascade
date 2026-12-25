@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import tempfile
@@ -320,6 +321,17 @@ class BrowserUseAdapter(BrowserPort):
         pending.action_result = results[-1].extracted_content or ""
         pending.errors.extend(r.error for r in results if r.error)
       await on_step(pending)
+      if study and pending.action_type in {
+        "click",
+        "type",
+        "input",
+        "paste_material",
+        "upload_material",
+        "select_dropdown",
+      }:
+        # Give asynchronous app transitions a fixed interval before measuring
+        # persisted state. This never repeats an action or checks for a target.
+        await asyncio.sleep(self._study.settle_seconds if self._study else 0)
       pending = None
       if study:
         update = await study.refresh(agent.browser_session, step_count)

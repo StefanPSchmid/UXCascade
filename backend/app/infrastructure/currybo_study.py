@@ -159,6 +159,7 @@ class Study:
   directory: Path
   start_url: str = LOCAL_HOME
   history_items: int | None = None
+  settle_seconds: float = 1.0
 
 
 class StudySession:

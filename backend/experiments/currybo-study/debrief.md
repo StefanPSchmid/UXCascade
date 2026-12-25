@@ -10,3 +10,7 @@ Do not invent reactions, data, emotions, human workload ratings or interface det
 You have text events, not the original screenshots. Flag visual and chemistry
 questions for inspection. Separate agent/tool limitations from possible website
 issues. Omit unsupported categories. Return no items if there is no evidence.
+A file delivery marked successful was visible to the agent. The reviewer sees
+only its delivery status. A click records an attempt. Confirm navigation against
+a subsequent page path before calling it successful. Report a time or step limit
+as a study constraint. If the task stops there, avoid guessing what caused it.

@@ -405,8 +405,59 @@ indices differently.
 
 The study plan limits the prompt to eight history items using browser-use's
 history setting. The runner persists every step. An agent can read TSV
-previews ten data rows at a time with the optional `page` argument. Copy
+previews ten data rows at a time with the required `page` argument. Copy
 and upload transfer the entire file. The study also records the agent's
 stated next goal and the selected element's accessible name and placeholder
 when available. This metadata describes the observation before execution.
 The element can change while a model is choosing its action.
+
+### Inspecting difficulty episodes
+
+From `backend`, after a study run, run the following command using its UUID.
+
+```bash
+LLM_PROVIDER=ollama LLM_MODEL=qwen3.5:9b uv run --locked python review_study.py <experiment-uuid> --detect --archive
+```
+
+The optional `--archive` flag includes detection and copies the original screenshots
+from local MinIO. For a text-only review omit that flag and retain `--detect`.
+The analysis reuses the saved debrief for matching inputs. Each run produces
+`<run-id>.findings.json` and `<run-id>.review.md`. Open the Markdown file to
+inspect a step, its screenshot, the corresponding action and the result.
+The snapshot precedes the action. Verify a state change on the next screen
+and against the progress JSON. Treat the browser success flag as a separate field.
+
+The original intent tagger characterizes the actor's stated intent. A study
+method on the issue detector uses the original UPT vocabulary with explicit
+step IDs, in windows of twelve events. It reads action records independently
+of debrief judgments. Its text-only hypotheses cannot prove structure identity,
+feature absence or human experience. The prompts are saved in `review_inputs/`.
+Tags are discarded on alignment errors. Review any gaps and events crossing
+window boundaries manually. An empty set of candidate issues does not establish
+that no difficulty occurred.
+
+Stages are discovery, creation, setup, initial rounds, expansion, final rounds
+and interpretation. Exposure comes from recorded screens and saved milestones.
+An unfinished stage can reflect a truncated pilot, deliberate stop or technical
+failure. The observer never grants independent scientific completion.
+Inspect the raw evidence for explicit difficulty, a help request or at least
+three failed attempts at one goal. Automatic checks use cited text, final
+reports and failure indicators. They deliberately leave same-goal grouping,
+impacts, assistance, unclear causes and final interpretation to a reviewer.
+
+With `--archive`, open `<run-id>.review.html` in a browser to step through
+the saved screens offline. The file embeds the screenshots and study prompts.
+Keep it private. Do not distribute raw traces or screenshots as participant
+materials. The archive accepts only this project's local MinIO screenshot URLs.
+
+Following pilot observations, TSV previews require a page number and report
+the next available page. The actor can skip previews entirely. Study sessions
+wait one second after UI changes before refreshing the database evidence.
+This fixed delay cannot guarantee that all asynchronous updates have finished.
+Repeated previews are flagged for tool review. The analyst receives a positive
+delivery receipt for material reads with nonempty responses, without the TSV rows.
+
+Use `--retry-tags --archive` to retry only failed tagging windows with the
+same traces, reviewer and issue prompt. It preserves the first findings
+and existing issue judgments. Study tags use explicit step keys within each
+window and are joined back to the original step IDs.

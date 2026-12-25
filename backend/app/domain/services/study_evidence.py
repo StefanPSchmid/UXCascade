@@ -1,0 +1,129 @@
+"""Reconstruct exposure and saved work without consulting the reviewing LLM."""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from app.domain.entities.experiment import AgentRun
+from app.domain.entities.snapshot import EventSnapshot
+
+STAGES = (
+  "discover",
+  "create",
+  "configure",
+  "rounds_1_3",
+  "expand",
+  "rounds_4_5",
+  "interpret",
+)
+CAMPAIGN = re.compile(r"^/(?:en|de)/campaigns/(\d+)/?$")
+LIST = re.compile(r"^/(?:en|de)/campaigns/?$")
+
+
+def milestones(run: AgentRun, progress: dict) -> dict:
+  """Use pre-action URLs for exposure and post-action records for completion."""
+  stages = {
+    key: {"first_step": None, "verified_step": None, "state": "unreached"}
+    for key in STAGES
+  }
+  if not run.event_snapshots:
+    return {
+      "stages": stages,
+      "by_step": {},
+      "verified_rounds": None,
+      "coverage": "no_trace",
+    }
+
+  def enter(key, step):
+    if stages[key]["first_step"] is None:
+      stages[key].update(first_step=step, state="attempted_unfinished")
+
+  def verify(key, step):
+    enter(key, step)
+    if stages[key]["verified_step"] is None:
+      stages[key].update(verified_step=step, state="verified")
+
+  changes = {o["step"]: o["evidence"] for o in progress.get("observations", [])}
+  completed = {
+    b["verified_step"]: i for i, b in enumerate(progress.get("batches", []), 1)
+  }
+  stage = "discover"
+  by_step = {}
+  for s in run.event_snapshots:
+    path = urlsplit(s.tab_metadata.url).path
+    if stage == "discover" and (LIST.fullmatch(path) or CAMPAIGN.fullmatch(path)):
+      verify("discover", s.step)
+      stage = "create"
+    enter(stage, s.step)
+    by_step[str(s.step)] = stage
+    evidence = changes.get(s.step, {})
+    if s.step == progress.get("first_campaign_step"):
+      if stage == "discover":
+        verify("discover", s.step)
+      verify("create", s.step)
+      stage = "configure"
+    if stage == "configure" and (
+      s.step == progress.get("setup_step")
+      or evidence.get("status")
+      in {"awaiting_recommendations", "wrong_batch_size", "batch_in_progress"}
+      or completed.get(s.step) == 1
+    ):
+      verify(stage, s.step)
+      stage = "rounds_1_3"
+    if completed.get(s.step) == 3:
+      verify("rounds_1_3", s.step)
+      stage = "expand"
+    if stage == "expand" and (
+      s.step == progress.get("expansion_step") or completed.get(s.step) == 4
+    ):
+      verify(stage, s.step)
+      stage = "rounds_4_5"
+    if completed.get(s.step) == 5:
+      verify("rounds_4_5", s.step)
+      stage = "interpret"
+    if stage == "interpret" and s.action.type == "done":
+      enter("interpret", s.step)
+      stages["interpret"]["state"] = "requires_expert_review"
+  if not progress:
+    for key in STAGES[2:]:
+      stages[key]["state"] = "insufficient_evidence"
+  return {
+    "stages": stages,
+    "by_step": by_step,
+    "verified_rounds": progress.get("verified_rounds"),
+    "coverage": "trace_and_database" if progress else "trace_only",
+  }
+
+
+def technical_flag(s: EventSnapshot) -> str | None:
+  """Conservative triage. Never turn tool or recording failures into website claims."""
+  result = (s.action_result + " " + " ".join(s.errors)).lower()
+  if not s.screenshot or s.action.type == "error":
+    return "recording_or_inference"
+  if s.action.type == "measure_reaction" and not s.action_result.startswith(
+    "Delta_Delta_G = "
+  ):
+    return "lab_or_request"
+  if s.action.type == "type" and re.match(
+    r"\s*(read_material|measure_reaction|upload_material|copy_material|paste_material)\b",
+    s.action.value or "",
+  ):
+    return "tool_as_text"
+  if s.errors or any(
+    term in result
+    for term in (
+      "not available - page",
+      "stale element",
+      "element not found",
+      "timed out",
+      "timeout",
+      "no such element",
+      "could not find element",
+      "invalid index",
+      "unavailable element",
+      "does not exist in browser state",
+    )
+  ):
+    return "browser_or_tool"
+  return None
