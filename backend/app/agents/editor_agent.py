@@ -151,6 +151,7 @@ class EditorAgent(BaseAgent):
     )
 
     raw = await self._call(
+      output_format=EditorResult.model_json_schema(),
       system=HTML_EDIT_PROMPT,
       user=user_content,
       temperature=0.0,

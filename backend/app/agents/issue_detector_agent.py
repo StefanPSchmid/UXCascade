@@ -124,6 +124,7 @@ class IssueDetectorAgent(BaseAgent):
     system = _ISSUE_DETECTION_PROMPT_TEMPLATE.format(expected_len=len(snapshots))
 
     raw = await self._call(
+      output_format="json",
       system=system,
       user=user_content,
       temperature=0.0,

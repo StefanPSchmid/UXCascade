@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -34,8 +35,17 @@ class Settings(BaseSettings):
   DB_PASSWORD: str = "postgres"
   DB_NAME: str = "uxcascade"
 
-  # ── Anthropic ─────────────────────────────────────────────────────────────
+  # ── Model provider ────────────────────────────────────────────────────────
+  LLM_PROVIDER: Literal["anthropic", "ollama"] = "anthropic"
+  LLM_MODEL: str = ""
+  LLM_BASE_URL: str = "http://localhost:11434"
+  OLLAMA_NUM_CTX: int = Field(default=16384, gt=0)
   ANTHROPIC_API_KEY: str = Field(default="")
+
+  def model_for(self, anthropic_default: str) -> str:
+    if self.LLM_PROVIDER == "ollama":
+      return self.LLM_MODEL or "qwen3.5:9b"
+    return self.LLM_MODEL or anthropic_default
 
   # ── MinIO / Object Storage ────────────────────────────────────────────────
   MINIO_ENDPOINT: str = "http://localhost:9000"
@@ -47,6 +57,7 @@ class Settings(BaseSettings):
 
   # ── Browser-use ───────────────────────────────────────────────────────────
   BROWSER_HEADLESS: bool = True
+  BROWSER_EXECUTABLE_PATH: str | None = None
 
   model_config = SettingsConfigDict(
     env_file=f"{_HERE}/../../.env",

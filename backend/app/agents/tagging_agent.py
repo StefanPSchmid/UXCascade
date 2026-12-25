@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 
+from pydantic import TypeAdapter
+
 from app.agents.base import BaseAgent
+
+_TAGS = TypeAdapter(list[list[str]])
 
 # ─────────────────────────── Prompt ───────────────────────────────────────
 # Full reproduction of the TAGGING_PROMPT from paper Appendix C.3.
@@ -93,11 +97,12 @@ class TaggingAgent(BaseAgent):
     )
     user_content = json.dumps(reasoning_steps, ensure_ascii=False)
     raw = await self._call(
+      output_format=_TAGS.json_schema(),
       system=system,
       user=user_content,
       temperature=0.0,
     )
-    result: list[list[str]] = json.loads(self._extract_json(raw))
+    result = _TAGS.validate_json(self._extract_json(raw))
 
     # Validate the step count
     if len(result) != len(reasoning_steps):

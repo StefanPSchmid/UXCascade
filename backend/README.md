@@ -25,9 +25,35 @@ uv sync --all-groups
 The backend uses async PostgreSQL. Set `DATABASE_URL` or rely on Docker Compose.
 
 ```bash
-uv run alembic revision --autogenerate -m "initial"
 uv run alembic upgrade head
 ```
+
+### Choose the model
+
+Copy `.env.sample` to `.env` if needed. For a native backend using a local Ollama
+server, set these values in `backend/.env` and restart the backend.
+
+```dotenv
+LLM_PROVIDER=ollama
+LLM_MODEL=qwen3.5:9b
+LLM_BASE_URL=http://localhost:11434
+OLLAMA_NUM_CTX=16384
+BROWSER_HEADLESS=false
+ANONYMIZED_TELEMETRY=false
+BROWSER_USE_CLOUD_SYNC=false
+```
+
+Check `ollama list` for the installed model name. Use Ollama's native server
+URL without a `/v1` suffix. The browser agent sends screenshots, so choose a
+vision model that supports structured responses. Set `BROWSER_EXECUTABLE_PATH`
+if Chrome is not detected. Browser sessions use temporary profiles.
+
+The selected provider handles simulation, tagging, issue detection, editing,
+and preview. Ollama errors never trigger a fallback to Anthropic. To switch
+back, set `LLM_PROVIDER=anthropic`, remove `LLM_MODEL` to restore the default
+Sonnet and Haiku models, and supply `ANTHROPIC_API_KEY`.
+
+Run the offline provider tests with `uv run python -m unittest discover -s tests`.
 
 ### Start development server
 

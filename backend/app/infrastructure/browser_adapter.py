@@ -4,15 +4,41 @@ import json
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from browser_use import Agent as BrowserUseAgent
-from browser_use import ChatAnthropic
-from browser_use.agent.views import AgentOutput
-from browser_use.browser.views import BrowserStateSummary
+import browser_use
+from browser_use import ChatAnthropic, ChatOllama
+from browser_use.llm.base import BaseChatModel
+from ollama import AsyncClient
 
 from app.agents.ports import BrowserPort, StepData
+from app.core.config import settings
 from app.domain.value_objects.persona import Persona
 from app.infrastructure.storage_service import get_storage_service
+
+if TYPE_CHECKING:
+  from browser_use.agent.views import AgentOutput
+  from browser_use.browser.views import BrowserStateSummary
+
+
+class _ActionClient(AsyncClient):
+  async def chat(self, *args, **kwargs):
+    # browser-use 0.11 emits "min_items", which Ollama ignores. Each
+    # UXCascade snapshot records one action, so request exactly one.
+    schema = kwargs.get("format")
+    if isinstance(schema, dict):
+      action = schema.get("properties", {}).get("action", {})
+      if action.get("type") == "array":
+        action.pop("min_items", None)
+        action.update(minItems=1, maxItems=1)
+    # This is a top-level Ollama flag, not an item in ollama_options.
+    kwargs.setdefault("think", False)
+    return await super().chat(*args, **kwargs)
+
+
+class _BrowserOllama(ChatOllama):
+  def get_client(self) -> AsyncClient:
+    return _ActionClient(host=self.host, timeout=self.timeout, trust_env=False)
 
 
 class BrowserUseAdapter(BrowserPort):
@@ -36,18 +62,34 @@ class BrowserUseAdapter(BrowserPort):
 
   _SIMULATION_TEMPERATURE: float = 1.0
   _PREVIEW_TEMPERATURE: float = 0.0
-  _LLM_MODEL: str = "claude-sonnet-4-6"
 
-  def _make_llm(self, temperature: float, system_prompt: str) -> ChatAnthropic:
-    """
-    Create a ChatAnthropic instance to pass to browser-use.
-    behavior_prompt is passed as override_system_message to the Agent,
-    so only the base LLM is configured here.
-    """
-    from app.core.config import settings
+  @staticmethod
+  def _browser_profile() -> browser_use.BrowserProfile:
+    # Access the lazy browser classes only during a run. Importing the browser
+    # session queries AppKit on macOS, even when only testing the LLM.
+    return browser_use.BrowserProfile(
+      headless=settings.BROWSER_HEADLESS,
+      executable_path=settings.BROWSER_EXECUTABLE_PATH,
+      user_data_dir=None,
+      enable_default_extensions=False,
+    )
 
+  @staticmethod
+  def _make_llm(temperature: float) -> BaseChatModel:
+    model = settings.model_for("claude-sonnet-4-6")
+    if settings.LLM_PROVIDER == "ollama":
+      return _BrowserOllama(
+        model=model,
+        host=settings.LLM_BASE_URL,
+        timeout=150,
+        ollama_options={
+          "temperature": temperature,
+          "num_ctx": settings.OLLAMA_NUM_CTX,
+          "num_predict": 2048,
+        },
+      )
     return ChatAnthropic(
-      model=self._LLM_MODEL,
+      model=model,
       temperature=temperature,
       api_key=settings.ANTHROPIC_API_KEY,
     )
@@ -66,7 +108,7 @@ class BrowserUseAdapter(BrowserPort):
     Collects pre-action data via register_new_step_callback,
     then completes the StepData with action results in the on_step_end hook.
     """
-    llm = self._make_llm(self._SIMULATION_TEMPERATURE, behavior_prompt)
+    llm = self._make_llm(self._SIMULATION_TEMPERATURE)
 
     # Shared state dict across steps
     pending: dict = {}
@@ -99,7 +141,7 @@ class BrowserUseAdapter(BrowserPort):
       )
       step_counter[0] = step_n
 
-    async def _on_step_end(agent: BrowserUseAgent) -> None:
+    async def _on_step_end(agent: browser_use.Agent) -> None:
       """After action execution: collect HTML, annotated screenshot URL, and result to complete StepData."""
       if not pending:
         return
@@ -140,9 +182,11 @@ class BrowserUseAdapter(BrowserPort):
       pending.clear()
       await on_step(step_data)
 
-    agent = BrowserUseAgent(
+    agent = browser_use.Agent(
       task=task,
       llm=llm,
+      browser_profile=self._browser_profile(),
+      llm_timeout=150 if settings.LLM_PROVIDER == "ollama" else None,
       override_system_message=behavior_prompt,
       register_new_step_callback=_on_new_step,
     )
@@ -167,7 +211,7 @@ class BrowserUseAdapter(BrowserPort):
     prompt_history is kept as an argument for future use via browser-use's
     injected_agent_state, but is not yet implemented in the current version.
     """
-    llm = self._make_llm(self._PREVIEW_TEMPERATURE, behavior_prompt)
+    llm = self._make_llm(self._PREVIEW_TEMPERATURE)
 
     # Write fixed HTML to a temporary file and serve via file:// URL
     with tempfile.NamedTemporaryFile(
@@ -215,7 +259,7 @@ class BrowserUseAdapter(BrowserPort):
       stop_flag[0] = True
       return False
 
-    async def _on_step_end(agent: BrowserUseAgent) -> None:
+    async def _on_step_end(agent: browser_use.Agent) -> None:
       raw_html_holder[0], elements = await _get_page_data(agent)
       screenshot_url_holder[0] = await get_storage_service().save_step_screenshot_async(
         captured.get("screenshot_b64", ""), elements
@@ -225,9 +269,11 @@ class BrowserUseAdapter(BrowserPort):
         if latest.result and latest.result[-1].extracted_content:
           action_result_holder[0] = latest.result[-1].extracted_content
 
-    agent = BrowserUseAgent(
+    agent = browser_use.Agent(
       task=f"Navigate to {file_url} and observe the page.",
       llm=llm,
+      browser_profile=self._browser_profile(),
+      llm_timeout=150 if settings.LLM_PROVIDER == "ollama" else None,
       override_system_message=behavior_prompt,
       register_new_step_callback=_on_new_step,
       register_should_stop_callback=_should_stop,
@@ -318,7 +364,7 @@ def _extract_action(
 
 
 async def _get_page_data(
-  agent: BrowserUseAgent,
+  agent: browser_use.Agent,
 ) -> tuple[str, list[dict]]:
   """
   Fetch HTML and bounding boxes of [data-index] elements from the Playwright page.
