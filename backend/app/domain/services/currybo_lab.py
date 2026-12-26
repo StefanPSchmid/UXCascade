@@ -42,6 +42,7 @@ class CurryBOLab:
     full: Path,
     *,
     reserve: Mapping[str, Sequence[str]],
+    additional_observations: Mapping[tuple[str, ...], str] | None = None,
     target: Literal["Yield", "Delta_Delta_G"] = "Yield",
   ):
     self.target = target
@@ -83,6 +84,16 @@ class CurryBOLab:
     seeds = self._load_observations(measurements, expanded=False)
     if any(self._table[key] != value for key, value in seeds.items()):
       raise ValueError("Initial measurements disagree with the answer table")
+    for key, raw in (additional_observations or {}).items():
+      value = Decimal(raw)
+      if (
+        len(key) != len(self.fields)
+        or not all(key)
+        or not value.is_finite()
+        or key in self._table
+      ):
+        raise ValueError("Invalid additional measurement")
+      self._table[key] = value
     self.seeds = seeds
     self.seed_count = len(seeds)
 
@@ -130,33 +141,15 @@ class CurryBOLab:
       data[key] = value
     return data
 
-  def batch_values(
-    self, recommended: Sequence[Condition], *, completed_rounds: int
-  ) -> dict[tuple[str, ...], Decimal]:
-    """Evaluator only. Validate the recommendations read from a saved run."""
-    if not 0 <= completed_rounds < 5:
-      raise ValueError("No active round")
-    if len(recommended) != BATCH_SIZE:
-      raise ValueError(f"Expected a batch of {BATCH_SIZE} conditions")
-    keys = [self.key(row, expanded=completed_rounds >= 3) for row in recommended]
-    if len(set(keys)) != BATCH_SIZE:
-      raise ValueError("Each batch must contain distinct conditions")
-    return {key: self._table[key] for key in keys}
-
-  def lookup_batch(
-    self,
-    requests: Sequence[Condition],
-    *,
-    recommended: Sequence[Condition],
-    completed_rounds: int,
-  ) -> list[Decimal]:
-    """Verify one full batch against one saved run. Return values in request order."""
-    expected = self.batch_values(recommended, completed_rounds=completed_rounds)
-    if len(requests) != BATCH_SIZE:
-      raise ValueError(f"Expected a batch of {BATCH_SIZE} conditions")
-    keys = [self.key(row, expanded=completed_rounds >= 3) for row in requests]
-    if len(set(keys)) != BATCH_SIZE:
-      raise ValueError("Each batch must contain distinct conditions")
-    if set(keys) != expected.keys():
-      raise ValueError("Batch does not match the saved recommendations")
-    return [expected[key] for key in keys]
+  def lookup(self, condition: Condition) -> Decimal:
+    """One deterministic measurement. Only the identity of the reaction matters."""
+    if set(condition) != set(self.fields):
+      raise ValueError("Unknown reaction")
+    values = tuple(condition[f].strip() for f in self.fields)
+    key = tuple(
+      self._aliases[f].get(v, v) for f, v in zip(self.fields, values, strict=True)
+    )
+    try:
+      return self._table[key]
+    except KeyError:
+      raise ValueError("Unknown reaction") from None

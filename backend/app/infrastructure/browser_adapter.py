@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -21,6 +20,7 @@ from app.infrastructure.currybo_study import Study, StudySession
 from app.infrastructure.storage_service import get_storage_service
 from app.infrastructure.study_materials import (
   EntryMode,
+  FieldChoice,
   clipboard_script,
   instructions,
   origin_for,
@@ -32,68 +32,79 @@ if TYPE_CHECKING:
   from browser_use.browser.views import BrowserStateSummary
 
 
-def _study_indices(schema: dict, messages: list) -> list[int]:
-  """Restrict study actions to the IDs in browser-use's latest displayed element list.
-
-  The observation is already sent to the model. Do not select, repair or retry
-  an action. browser-use still validates the live target at execution time.
-  """
+def _study_action_schema(schema: dict) -> None:
+  """One action per observation, with no page-derived constraints on its arguments."""
   definitions = list(schema.get("$defs", {}).values()) + [schema]
   if not any("measure_reaction" in item.get("properties", {}) for item in definitions):
-    return []
-  for message in reversed(messages):
-    get = (
-      message.get if isinstance(message, dict) else lambda k: getattr(message, k, None)
-    )
-    if get("role") != "user":
-      continue
-    text = get("content") or ""
-    if not isinstance(text, str) or "<browser_state>" not in text:
-      continue
-    state = text.rsplit("<browser_state>", 1)[-1].partition("</browser_state>")[0]
-    if "Interactive elements" not in state:
-      return []
-    matches = re.findall(
-      r"\[(\d{1,9})\]<([a-zA-Z0-9-]+)", state.split("Interactive elements", 1)[1]
-    )
-    ids = sorted({int(i) for i, tag in matches})
-    excluded = {"svg", "button", "a", "img", "option", "select"}
-    text_ids = sorted({int(i) for i, tag in matches if tag.lower() not in excluded})
-    for item in definitions:
-      props = item.get("properties", {})
-      if "success" in props and "text" in props:
-        item["required"] = list(dict.fromkeys([*item.get("required", []), "success"]))
-        props["success"].pop("default", None)
-      index = props.get("index", {})
-      choices = text_ids if "text" in props else ids
-      if choices:
-        for variant in [index, *index.get("anyOf", [])]:
-          if variant.get("type") == "integer":
-            variant["enum"] = choices
-      if "measure_reaction" in props:
-        # Pydantic's native model allows multiple optional keys in each action.
-        # browser-use executes the first one. Emit a single discriminated choice.
-        alternatives = []
-        for name, field in props.items():
-          if ids and not text_ids and name == "input":
-            continue
-          value = next(
-            (v for v in field.get("anyOf", [field]) if v.get("type") != "null"), None
+    return
+  for item in definitions:
+    props = item.get("properties", {})
+    if "success" in props and "text" in props:
+      item["required"] = list(dict.fromkeys([*item.get("required", []), "success"]))
+      props["success"].pop("default", None)
+    if "measure_reaction" in props:
+      alternatives = []
+      for name, field in props.items():
+        value = next(
+          (v for v in field.get("anyOf", [field]) if v.get("type") != "null"), None
+        )
+        if value:
+          alternatives.append(
+            {
+              "type": "object",
+              "properties": {name: value},
+              "required": [name],
+              "additionalProperties": False,
+            }
           )
-          if value:
-            alternatives.append(
-              {
-                "type": "object",
-                "properties": {name: value},
-                "required": [name],
-                "additionalProperties": False,
-              }
-            )
-        if alternatives:
-          item.clear()
-          item["oneOf"] = alternatives
-    return ids
-  return []
+      if alternatives:
+        item.clear()
+        item["oneOf"] = alternatives
+
+
+# Keep the normal interactive controls. The actor has no filesystem, arbitrary
+# JavaScript, external search or arbitrary upload tools in this study.
+STUDY_CONTROLS = {
+  "scroll",
+  "done",
+  "click",
+  "input",
+  "select_dropdown",
+  "dropdown_options",
+  "navigate",
+  "switch",
+  "close",
+  "go_back",
+  "wait",
+  "send_keys",
+  "find_text",
+  "search_page",
+  "screenshot",
+}
+
+
+def _study_navigation(tools: browser_use.Tools, origin: str) -> None:
+  # browser-use's domain check alone would allow another service on localhost.
+  nav = tools.registry.registry.actions["navigate"]
+  original = nav.function
+
+  async def within_site(*, params, **kwargs):
+    if origin_for(str(params.url)) != origin:
+      return browser_use.ActionResult(error="Outside the study site")
+    return await original(params=params, **kwargs)
+
+  nav.function = within_site
+
+  @tools.action("Hover over a numbered element.", param_model=FieldChoice)
+  async def hover(params: FieldChoice, browser_session):
+    from browser_use.actor.element import Element
+
+    node = await browser_session.get_element_by_index(params.index)
+    if node is None or node.target_id != browser_session.agent_focus_target_id:
+      return browser_use.ActionResult(error="Element not found")
+    cdp = await browser_session.cdp_client_for_node(node)
+    await Element(browser_session, node.backend_node_id, cdp.session_id).hover()
+    return f"Hovered over element {params.index}"
 
 
 class _ActionClient(AsyncClient):
@@ -106,7 +117,7 @@ class _ActionClient(AsyncClient):
       if action.get("type") == "array":
         action.pop("min_items", None)
         action.update(minItems=1, maxItems=1)
-        _study_indices(schema, kwargs.get("messages", []))
+        _study_action_schema(schema)
     # This is a top-level Ollama flag, not an item in ollama_options.
     kwargs.setdefault("think", False)
     return await super().chat(*args, **kwargs)
@@ -259,7 +270,7 @@ class BrowserUseAdapter(BrowserPort):
       if not run_id or not self._prepare_session or not materials:
         raise ValueError("A study requires a run, login and materials")
       study = StudySession(self._study, run_id, materials)
-      task += "\nUse measure_reaction(catalyst, imine, thiol) for one recommended SMILES combination at a time. Enter each result yourself in CurryBO."
+      task += "\nmeasure_reaction(catalyst, imine, thiol) returns ΔΔG‡ for one reaction specified by SMILES."
     prompt = json.dumps({"system": behavior_prompt, "task": task}, ensure_ascii=False)
 
     if study and self._study:
@@ -370,6 +381,8 @@ class BrowserUseAdapter(BrowserPort):
             {"system": behavior_prompt, "task": task}, ensure_ascii=False
           )
 
+    clipboard_tabs: set[str] = set()
+
     async def _open_target(agent: browser_use.Agent) -> None:
       if step_count == 0:
         if self._prepare_session:
@@ -380,7 +393,10 @@ class BrowserUseAdapter(BrowserPort):
             study.email = email
         else:
           await agent.browser_session.navigate_to(url)
-        if self._materials:
+      if self._materials:
+        # A new tab has a different CDP target. Keep its clipboard private too.
+        target = agent.browser_session.agent_focus_target_id
+        if target and target not in clipboard_tabs:
           cdp = await agent.browser_session.get_or_create_cdp_session()
           await cdp.cdp_client.send.Page.addScriptToEvaluateOnNewDocument(
             params={
@@ -389,6 +405,8 @@ class BrowserUseAdapter(BrowserPort):
             },
             session_id=cdp.session_id,
           )
+
+          clipboard_tabs.add(target)
 
     profile = self._browser_profile()
     if self._allowed_host:
@@ -399,7 +417,9 @@ class BrowserUseAdapter(BrowserPort):
     if self._observation_only or self._prepare_session or self._materials:
       tools = browser_use.Tools()
       allowed = {"scroll", "done"}
-      if not self._observation_only:
+      if study:
+        allowed.update(STUDY_CONTROLS)
+      elif not self._observation_only:
         allowed.update({"click", "input", "select_dropdown", "dropdown_options"})
       for name in list(tools.registry.registry.actions):
         if name not in allowed:
@@ -407,6 +427,7 @@ class BrowserUseAdapter(BrowserPort):
       if self._materials:
         register_material_tools(tools, materials, self._entry_mode, origin_for(url))
       if study:
+        _study_navigation(tools, origin_for(url))
         study.register(tools)
 
     open_target = bool(

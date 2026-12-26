@@ -199,26 +199,25 @@ uv run --locked python run_experiment.py --config experiments/currybo-study.yaml
 The evaluator reads the local PostgreSQL connection from the webapp's
 `.env.local` and uses read-only queries on port 5433. It filters by the
 verified test account and the campaign ID in the active localhost URL.
-The agent calls `measure_reaction(catalyst, imine, thiol)` with three SMILES.
-The lab returns a single signed ΔΔG‡ only for an active recommendation.
-The agent enters the value in CurryBO. Repeating a request gives the same
-value and adds no credit.
+The lab and observer are independent. The lab takes one reaction through
+`measure_reaction(catalyst, imine, thiol)`. It returns only the signed number
+as text, or `Unknown reaction` for an unrecognized combination. Lookup covers
+all 2,795 rows of the local full table, including combinations outside the
+1,075 study options. No login, active batch, recommendation or configuration
+is required for lookup. Only the materials are released in stages.
 
-Verification uses the parent run's three distinct recommendations and the
-newest child run's saved measurements on the same branch. The evaluator
-checks the configured column names and roles, objective, available structures
-and prior measurements. Values must match within 1e-12. The agent gets the
-follow-up task and `additional-imines.tsv` after the ninth verified result.
-It must expand the campaign itself before requesting the next batch.
+The read-only observer tracks a saved campaign, rendered form, settings,
+three-point executions, populated row increases on one branch, expansion and
+results panel visibility. Three completed batches release the follow-up once.
+The workflow counter ignores numerical results, objective direction and
+exact column names. A skipped expansion leaves its own milestone open.
+Potential misunderstandings are review flags. See the [rubric](experiments/currybo-study/evaluation.md).
 
-Inspect `output/experiments/<experiment-id>/<run-id>.progress.json` for the
-first campaign step, batch IDs, verification steps, partial counts, scope
-release and latest estimated optimum. The estimate shown with batch five
-generally includes only the first four batches. Check the final explanation
-against screenshots separately. The manifest distinguishes verified rounds
-from the agent's success claim. The five-round flow has been tested offline
-with simulated campaign records. Live browser and database verification
-remain pending.
+Inspect `output/experiments/<experiment-id>/<run-id>.progress.json` for
+`verified_rounds` (observed batches), `results_visible_steps`, `review_flags`,
+`observer_gaps` and `workflow_steps_observed`. The latter is a screening
+marker pending human review of the actions and final explanation. Keep
+earlier runs without `workflow_version: 2` separate from current results.
 
 #### Configuring the experiment
 
@@ -320,8 +319,9 @@ difference. A successful image check alone cannot verify a full browser task.
   assessment and requires independent verification for a scientific study.
 - Exit codes are 0 for complete recordings with all tasks reported successful,
   1 for execution failures or incomplete recordings, 2 for invalid configuration
-  and 3 for a complete recording with an unsuccessful task. Lab sessions
-  also return 3 if fewer than five batches were verified.
+  and 3 for a complete recording with an unsuccessful task. For study runs,
+  codes 0 and 3 use the observed workflow marker instead of self-report.
+  Code 0 still requires independent review.
 
 ### Start development server
 
@@ -396,15 +396,20 @@ It has no image input. It cannot verify chemical drawings or prove a feature is 
 The evidence for those questions is in the recorded screens and requires human inspection.
 A debrief uses the local model digest and temperature zero. Its failure leaves browser traces intact.
 
-For study sessions with Ollama the adapter constrains integer action indices to
-the numbered elements in the most recent browser observation when that list
-is present. It neither chooses a target nor retries failed actions. This
-changes the action space. Record the manifest flag and avoid pooling earlier
-unconstrained trials with these runs. Other providers may handle invalid
-indices differently.
+Study runs allow unlisted element IDs and inappropriate text targets. The
+browser can reject an invalid action during execution. The trace retains the
+attempt. There is no default history item cap. Model context windows still
+apply. Use `study_history_items` only to replicate a capped configuration.
+The step budget, one action per snapshot and the separate retrospective
+review windows are independent of actor history.
 
-The study plan limits the prompt to eight history items using browser-use's
-history setting. The runner persists every step. An agent can read TSV
+The study exposes navigation on the configured origin, Back, wait, tabs,
+keyboard input, hover, screenshot and page search in addition to form controls.
+Keep the restricted materials and lab tools. Arbitrary JS, external search
+and filesystem access are outside the study. Observation-only and simple
+non-study sign-in trials retain their original control sets.
+
+An agent can read TSV
 previews ten data rows at a time with the required `page` argument. Copy
 and upload transfer the entire file. The study also records the agent's
 stated next goal and the selected element's accessible name and placeholder
@@ -479,10 +484,8 @@ observer queries the account's own saved campaigns and checks for a rendered
 campaign form. These checks are passive. Revalidate the rendering check when
 CurryBO's DOM changes.
 
-The Ollama study action schema requests one tool per step, restricts input
-targets to exclude common non-text controls and requests an explicit success
-field when available. It cannot guarantee that an action reflects the stated
-goal or that the selected field is editable. Preserve the study manifest
+The Ollama schema requests one tool per step without filtering element
+IDs or excluding non-text controls. Preserve the study manifest
 and record the exact webapp revision and code changes for formal comparisons.
 
 The aggregator retains citations with a possible interface source, positive

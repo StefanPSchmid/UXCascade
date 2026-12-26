@@ -323,9 +323,17 @@ async def execute(
     manifest.update(config.review_inputs(directory))
     study = config.prepare_study(directory)
     if study:
+      from app.infrastructure.browser_adapter import STUDY_CONTROLS
+
+      manifest.update(
+        workflow_version=2,
+        browser_controls=sorted(STUDY_CONTROLS | {"hover"}),
+        laboratory="single_reaction",
+        history_limit=study.history_items,
+      )
       manifest["ollama_study_single_tool"] = config.provider == "ollama"
       manifest["study_settle_seconds"] = study.settle_seconds
-      manifest["ollama_study_index_constraint"] = config.provider == "ollama"
+      manifest["ollama_study_index_constraint"] = False
       manifest["after_round_3"] = {
         "brief": study.update,
         "file": study.imines.name,
@@ -408,6 +416,13 @@ async def execute(
           )
           summary["verified_rounds"] = progress.get("verified_rounds")
           summary["interpretation_requires_review"] = True
+          summary["workflow_steps_observed"] = progress.get(
+            "workflow_steps_observed", False
+          )
+          summary["observer_gaps"] = progress.get("observer_gaps", [])
+          summary["expanded"] = progress.get("expanded", False)
+          summary["results_visible_steps"] = progress.get("results_visible_steps", [])
+          summary["review_flags"] = progress.get("review_flags", [])
           summary["success_without_verified_batches"] = bool(
             run.success and progress.get("verified_rounds") != 5
           )
@@ -425,8 +440,8 @@ async def execute(
       )
       if incomplete:
         return 1
-      if study and any(r["verified_rounds"] != 5 for r in summaries):
-        return 3
+      if study:
+        return 0 if all(r["workflow_steps_observed"] for r in summaries) else 3
       return 0 if all(r["agent_reported_success"] for r in summaries) else 3
   except (Exception, asyncio.CancelledError) as exc:
     manifest.update(

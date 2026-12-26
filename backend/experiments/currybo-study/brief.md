@@ -6,6 +6,6 @@ Your goal is to select **one CPA** that gives the highest average enantioselecti
 
 Start on the signed-in CurryBO home page. Use the supplied structures and initial measurements to set up your campaign. Run five rounds. In each round, obtain one batch of three recommended experiments, request their simulated lab results and save all three measurements in the same campaign.
 
-At the end, which CPA does CurryBO estimate gives the most general conditions across the substrate set? Identify it by structure or SMILES, report its estimated mean ΔΔG‡ and state which substrates the estimate covers. Explain what evidence in CurryBO supports your choice and any limitations you see.
+At the end, show where you found CurryBO’s estimate of the most general conditions. Which CPA does it suggest? Explain what you think the result means, which substrates it covers and anything you found unclear.
 
 If you stop early, describe what you tried and where you stopped.

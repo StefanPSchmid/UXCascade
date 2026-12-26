@@ -92,7 +92,7 @@ def render_run(
     "",
     f"Browser success flag **{run.success}** · Verified batches **{timeline['verified_rounds']}** of 5.",
     "",
-    "Independent task completion requires review of the final scientific explanation. Unreached stages carry no evidence of ease or difficulty.",
+    "Check whether the user found the results and explained what they thought the display meant. Do not score the optimum or numerical accuracy. Unreached stages carry no evidence of ease or difficulty.",
     "",
     "## Milestones",
     "",
@@ -102,6 +102,13 @@ def render_run(
   if run.success and timeline["verified_rounds"] != 5:
     lines[5:5] = [
       "**Discrepancy** — The browser returned success without five verified batches. Inspect the final response before coding the outcome.",
+      "",
+    ]
+  if timeline.get("workflow_version") == 2:
+    lines[5:5] = [
+      "Counts reflect saved workflow steps. A panel in view does not prove understanding.",
+      f"Results panel in view after steps {timeline['results_visible_steps'] or '—'}.",
+      f"Checks for the reviewer · {cell(', '.join(timeline['review_flags']) or 'none')}",
       "",
     ]
   for stage, record in timeline["stages"].items():
@@ -252,6 +259,11 @@ def portable_report(
     f"Retrospective · step {i['step']} · {i['source']}\n{i['observation']}\n{i['suggestion']}"
     for i in report["retrospective_feedback"]
   ]
+  if progress.get("workflow_version") == 2:
+    suggestions.insert(
+      0,
+      f"Process only · Results panel in view after steps {progress.get('results_visible_steps') or '—'}. Review flags · {', '.join(progress.get('review_flags', [])) or 'none'}. Check interpretation separately. No numerical scoring.",
+    )
   data = dict(
     events=events,
     identity=f"{manifest.get('config', {}).get('model', '')} · {profile} · {run.id} · Local record, no network requests",

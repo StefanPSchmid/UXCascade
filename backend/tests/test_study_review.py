@@ -18,7 +18,7 @@ from app.domain.entities.experiment import AgentRun
 from app.domain.entities.snapshot import EventSnapshot
 from app.domain.value_objects.action import Action, TabMetadata
 from app.domain.value_objects.persona import Persona
-from app.infrastructure.browser_adapter import _study_indices
+from app.infrastructure.browser_adapter import STUDY_CONTROLS, _study_action_schema
 from run_experiment import ROOT, ExperimentConfig
 
 
@@ -137,28 +137,18 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
       with self.assertRaises(ValueError):
         require_local_reviewer()
 
-  def test_current_browser_elements_only(self):
-    schema = {
-      "$defs": {
-        "Actions": {"properties": {"measure_reaction": {}}},
-        "Click": {"properties": {"index": {"type": "integer"}}},
-      }
-    }
-    messages = [
-      {
-        "role": "user",
-        "content": "<browser_state>Interactive elements: [17]<button></browser_state>",
-      },
-      {
-        "role": "user",
-        "content": "[333]<button> <browser_state>Interactive elements: [34]<a> *[95]<input> [3] </browser_state>",
-      },
-    ]
-    self.assertEqual(_study_indices(schema, messages), [34, 95])
-    self.assertEqual(schema["$defs"]["Click"]["properties"]["index"]["enum"], [34, 95])
-    self.assertEqual(_study_indices({}, messages), [])
+  def test_recovery_controls_and_history_default(self):
+    config = ExperimentConfig.from_file(ROOT / "experiments/currybo-study.yaml")
+    self.assertIsNone(config.study_history_items)
+    self.assertTrue(
+      {"navigate", "go_back", "send_keys", "switch", "close", "wait", "find_text"}
+      <= STUDY_CONTROLS
+    )
+    self.assertFalse(
+      {"evaluate", "read_file", "search", "upload_file"} & STUDY_CONTROLS
+    )
 
-  def test_ollama_schema_allows_one_tool_and_filters_non_text_targets(self):
+  def test_ollama_schema_never_filters_ids_or_types(self):
     schema = {
       "$defs": {
         "Actions": {
@@ -172,14 +162,10 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         },
       }
     }
-    messages = [
-      {
-        "role": "user",
-        "content": "<browser_state>Interactive elements: [12]<svg> [44]<input> [67]<button> [88]<textarea> </browser_state>",
-      }
-    ]
-    self.assertEqual(_study_indices(schema, messages), [12, 44, 67, 88])
-    self.assertEqual(schema["$defs"]["Input"]["properties"]["index"]["enum"], [44, 88])
+    _study_action_schema(schema)
+    self.assertEqual(
+      schema["$defs"]["Input"]["properties"]["index"], {"type": "integer"}
+    )
     options = schema["$defs"]["Actions"]["oneOf"]
     self.assertEqual(
       [o["required"] for o in options], [["measure_reaction"], ["input"]]

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import yaml
 
 from app.domain.services.currybo_lab import CurryBOLab
-from app.domain.services.currybo_progress import CampaignProgress, SavedRun
+from app.domain.services.currybo_progress import SavedRun
 from app.infrastructure import currybo_study as study
 from run_experiment import ROOT, ExperimentConfig
 
@@ -67,10 +67,14 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
 
   async def request(self, point):
     params = study.Reaction(**{k.lower(): v for k, v in point.items()})
-    return await self.tool(params, self.browser)
+    return await self.tool(params)
 
   async def test_five_batches_and_isolated_release(self):
     other = study.StudySession(self.plan, "two", {})
+    page = self.browser.get_current_page.return_value
+    page.evaluate.side_effect = lambda script: (
+      "visible" if "innerHeight" in script else "loaded"
+    )
     with patch.object(
       study, "read_campaign", AsyncMock(return_value=self.runs)
     ) as read:
@@ -78,20 +82,20 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
         parent, child = self.runs[-2:]
         points = self.points[n * 3 : n * 3 + 3]
         parent.recommendations = points
-        parent.estimate = {"point": {"Catalyst": "C"}}
+
         if n == 3:
           self.runs.pop()
-          self.assertIn("No matching", await self.request(points[0]))
+          self.assertEqual(float(await self.request(points[0])), -1.2)
           for run in (parent, child):
             run.options["Imine"] = ["Y", "X"]
           self.runs.append(child)
         for j, point in enumerate(reversed(points)):
           result = await self.request(point)
-          self.assertTrue(result.startswith("Delta_Delta_G = "), result)
+          self.assertEqual(float(result), float(self.lab.lookup(point)))
           self.assertEqual(await self.request(point), result)
           self.assertIsNone(await self.session.refresh(self.browser, 10 * n + j + 1))
           self.assertEqual(self.session.progress.rounds, n)
-          child.measurements.insert(0, point | {TARGET: result.split(" = ")[1]})
+          child.measurements.insert(0, point | {TARGET: result})
         update = await self.session.refresh(self.browser, 10 * n + 4)
         self.assertEqual(self.session.progress.rounds, n + 1)
         if n == 2:
@@ -115,81 +119,99 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
               True,
             )
           )
-      self.assertIn("No matching", await self.request(self.points[0]))
+      self.assertEqual(await self.request(self.points[0]), "-0.1")
       read.assert_awaited_with(EMAIL, 12)
     report = json.loads(self.session.path.read_text())
     self.assertEqual(report["verified_rounds"], 5)
     self.assertEqual(report["release_step"], 24)
     self.assertTrue(report["expanded"])
-    self.assertEqual(report["latest_estimate"]["rounds_included"], 4)
+    self.assertNotIn("latest_estimate", report)
+    self.assertTrue(report["workflow_steps_observed"])
+    self.assertIn(44, report["results_visible_steps"])
     self.assertEqual([x["child"] for x in report["batches"]], [2, 3, 4, 5, 6])
 
-  def test_preexisting_rows_wrong_value_and_branch_change(self):
-    p = CampaignProgress(self.lab)
-    self.child.measurements.append(self.points[0] | {TARGET: "-0.1"})
-    with self.assertRaises(ValueError):
-      p.measure(12, self.runs, self.points[0])
-    self.child.measurements.pop()
-    for point in self.points[:3]:
-      value = p.measure(12, self.runs, point)
-      self.child.measurements.append(point | {TARGET: str(value)})
-    self.child.measurements[-1][TARGET] = "-100"
-    p.observe(12, self.runs)
-    assert p.pending is not None
-    self.assertEqual(p.pending.saved, 2)
-    with self.assertRaises(ValueError):
-      p.measure(13, self.runs, self.points[0])
-    self.runs.append(
-      SavedRun(3, 1, self.parent.options, self.parent.measurements.copy(), [], True)
-    )
-    self.child.measurements[-1][TARGET] = "-0.3"
-    p.observe(12, self.runs)
-    self.assertEqual(p.rounds, 0)
-    assert p.pending is not None
-    self.assertFalse(p.pending.requested)
-
-  async def test_pre_expansion_batch_cannot_be_reused_after_edit(self):
-    progress = self.session.progress
-    for n in range(3):
-      parent, child = self.runs[-2:]
-      parent.recommendations = self.points[3 * n : 3 * n + 3]
-      for point in parent.recommendations:
-        result = progress.measure(12, self.runs, point)
-        child.measurements.append(point | {TARGET: str(result)})
-      progress.observe(12, self.runs)
-      self.runs.append(
-        SavedRun(
-          child.id + 1,
-          child.id,
-          child.options.copy(),
-          child.measurements.copy(),
-          [],
-          True,
-        )
+  async def test_lab_has_no_access_to_browser_database_or_campaign(self):
+    with patch.object(study, "read_campaign", AsyncMock()) as db:
+      for p in (self.points[0], self.points[-1]):
+        self.assertEqual(float(await self.request(p)), float(self.lab.lookup(p)))
+      self.assertEqual(
+        await self.request(self.points[0] | {"Imine": "?"}), "Unknown reaction"
       )
-    self.assertEqual(progress.rounds, 3)
-    progress.observe(12, self.runs)
-    parent, child = self.runs[-2:]
-    for run in (parent, child):
-      run.options["Imine"] = ["Y", "X"]
-    parent.recommendations = self.points[9:12]
-    with self.assertRaises(ValueError):
-      progress.measure(12, self.runs, self.points[9])
-    self.assertEqual(progress.status, "recommendations_before_expansion")
+      db.assert_not_awaited()
+      self.browser.get_current_page_url.assert_not_awaited()
+      self.assertEqual(self.session.progress.rounds, 0)
 
-  def test_incomplete_or_wrong_recommendations(self):
-    p = CampaignProgress(self.lab)
-    for points in [self.points[:1], self.points[:1] * 3, self.points[7:10]]:
-      self.parent.recommendations = points
-      with self.assertRaises(ValueError):
-        p.measure(12, self.runs, points[0])
-    self.parent.recommendations = self.points[:3]
-    with self.assertRaises(ValueError):
-      p.measure(12, self.runs, self.points[4])
-    self.parent.measurements[0][TARGET] = "bad"
-    with self.assertRaises(ValueError):
-      p.measure(12, self.runs, self.points[0])
+  def test_renamed_columns_inverted_goal_and_arbitrary_values(self):
+    p = self.session.progress
+    self.parent.options["CPA"] = self.parent.options.pop("Catalyst")
+    self.parent.roles = {"CPA": "SUBSTRATE"}
+    self.parent.minimized = True
+    self.child.measurements.extend([pt | {TARGET: "123"} for pt in self.points[:3]])
+    p.observe(12, self.runs)
+    self.assertEqual(p.rounds, 1)
+    self.assertIn("review_objective_direction", p.flags)
+    self.assertIn("review_parameter_roles", p.flags)
+    p.observe(13, self.runs)
+    self.assertEqual(p.status, "different_campaign")
+    self.assertEqual(p.rounds, 1)
+
+  def test_partial_rows_retries_and_wrong_batch_size(self):
+    p = self.session.progress
+    p.observe(12, self.runs)
     self.assertEqual(p.rounds, 0)
+    self.child.measurements.extend([pt | {TARGET: "0"} for pt in self.points[:2]])
+    self.child.measurements.append(self.points[2] | {TARGET: ""})
+    p.observe(12, self.runs)
+    self.assertEqual(p.pending.saved, 2)
+    other = study.SavedRun(
+      3, 1, self.parent.options, self.parent.measurements.copy(), [], True
+    )
+    self.runs.append(other)
+    other.measurements.append(self.points[2] | {TARGET: "0"})
+    p.observe(12, self.runs)
+    self.assertEqual(p.pending.saved, 1)
+    self.assertEqual(p.rounds, 0)
+    other.measurements.extend(self.child.measurements[1:3])
+    self.parent.recommendations = self.points[:1]
+    p.observe(12, self.runs)
+    self.assertEqual(p.status, "wrong_batch_size")
+    self.assertEqual(p.rounds, 0)
+    self.parent.recommendations = self.points[:3]
+    p.observe(12, self.runs)
+    self.assertEqual(p.rounds, 1)
+    self.assertIn("review_multiple_branches", p.flags)
+
+  async def test_skipped_expansion_logged_without_stopping_five_batches(self):
+    with patch.object(study, "read_campaign", AsyncMock(return_value=self.runs)):
+      for i in range(5):
+        parent, child = self.runs[-2:]
+        parent.recommendations = self.points[3 * i : 3 * i + 3]
+        child.measurements.extend([pt | {TARGET: "1"} for pt in parent.recommendations])
+        update = await self.session.refresh(self.browser, i + 1)
+        self.assertEqual(bool(update), i == 2)
+        if i == 3:
+          parent.options["Imine"] = ["X", "Y"]
+        self.runs.append(
+          SavedRun(
+            child.id + 1,
+            child.id,
+            child.options.copy(),
+            child.measurements.copy(),
+            [],
+            True,
+          )
+        )
+    report = json.loads(self.session.path.read_text())
+    self.assertEqual(report["verified_rounds"], 5)
+    self.assertIsNone(report["expansion_step"])
+    self.assertIn("review_expansion_before_round_four", report["review_flags"])
+    self.assertFalse(report["workflow_steps_observed"])
+
+  async def test_observer_failure_preserves_lab_and_records_gap(self):
+    with patch.object(study, "read_campaign", side_effect=study.StudyError("offline")):
+      await self.session.refresh(self.browser, 3)
+      self.assertEqual(await self.request(self.points[0]), "-0.1")
+      self.assertEqual(json.loads(self.session.path.read_text())["observer_gaps"], [3])
 
   def test_pre_action_context_distinguishes_placeholder_from_value(self):
     field = SimpleNamespace(
@@ -241,7 +263,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
         "http://localhost:3001/en/campaigns/12",
       ]:
         self.browser.get_current_page_url.return_value = url
-        self.assertIn("Open the campaign", await self.request(self.points[0]))
+        self.assertIsNone(await self.session._campaign(self.browser))
       connect.assert_not_awaited()
       with patch.object(study, "database_url", return_value="local"):
         db = connect.return_value
@@ -257,10 +279,16 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
 
   def test_column_mapping_and_objective(self):
     for base in (1, 45):
-      names = list(study.ROLES)
+      roles = {
+        "Catalyst": ("SUBSTRATE", "SMILES"),
+        "Imine": ("CONDITION", "SMILES"),
+        "Thiol": ("SUBSTRATE", "SMILES"),
+        TARGET: ("TARGET", "SCALAR"),
+      }
+      names = list(roles)
       columns = [
         dict(id=base + i, name=k, columnType=t, dataType=d)
-        for i, (k, (t, d)) in enumerate(study.ROLES.items())
+        for i, (k, (t, d)) in enumerate(roles.items())
       ]
 
       def table(data):
@@ -268,6 +296,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
           [dict(columnId=base + names.index(k), values=data[k]) for k in reversed(data)]
         )
 
+      columns[0]["name"] = "my CPA"
       raw = dict(
         id=base,
         parent_id=None,
@@ -281,11 +310,12 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
           [dict(columnId=base + 3, params=[dict(option="maximize", value=maximize)])]
         )
         parsed = study.saved_run(raw)
-        self.assertEqual(parsed.setup_valid, maximize)
-        self.assertEqual(parsed.measurements, self.parent.measurements)
+        self.assertTrue(parsed.configured)
+        self.assertEqual(parsed.minimized, not maximize)
+        self.assertEqual(parsed.measurements[0]["my CPA"], "A")
         self.assertEqual(parsed.recommendations, self.points[:3])
       raw["measurements"] = "[]"
-      self.assertFalse(study.saved_run(raw).setup_valid)
+      self.assertFalse(study.saved_run(raw).configured)
 
   def test_study_startup_checks(self):
     with (

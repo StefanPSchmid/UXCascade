@@ -61,12 +61,6 @@ def check_study_mode(start_url: str = LOCAL_HOME) -> None:
   )
 
 
-ROLES = {
-  "Catalyst": ("CONDITION", "SMILES"),
-  "Imine": ("SUBSTRATE", "SMILES"),
-  "Thiol": ("SUBSTRATE", "SMILES"),
-  "Delta_Delta_G": ("TARGET", "SCALAR"),
-}
 RUNS = """
 SELECT r.id, r."parentId" AS parent_id, r.options, r.measurements, r.objectives,
        r.results, (SELECT COALESCE(json_agg(json_build_object(
@@ -79,13 +73,13 @@ WHERE c.email = $1 AND c.id = $2 ORDER BY r.id
 
 
 def saved_run(row) -> SavedRun:
-  """Resolve per-run column IDs. A half-saved campaign grants no lab access."""
+  """Resolve per-run column IDs, independently of names and chemical meaning."""
   invalid = SavedRun(row["id"], row["parent_id"], {}, [], [], False)
   try:
     columns = json.loads(row["columns"])
     names = {col["id"]: col["name"] for col in columns}
-    roles = {col["name"]: (col["columnType"], col["dataType"]) for col in columns}
-    if len(columns) != len(ROLES) or roles != ROLES:
+    roles = {col["name"]: col["columnType"] for col in columns}
+    if not columns or len(roles) != len(columns):
       return invalid
 
     def table(field: str) -> dict[str, list[str]]:
@@ -99,27 +93,30 @@ def saved_run(row) -> SavedRun:
 
     options = table("options")
     data = table("measurements")
-    if data.keys() != ROLES.keys():
+    if data.keys() != roles.keys():
       return invalid
     measurements = [
       dict(zip(data, values)) for values in zip(*data.values(), strict=True)
     ]
-    (objective,) = json.loads(row["objectives"])
-    params = {p["option"]: p["value"] for p in objective["params"]}
-    valid = (
-      names[objective["columnId"]] == "Delta_Delta_G"
-      and params.get("maximize", True) is True
+    objectives = json.loads(row["objectives"]) or []
+    minimized = any(
+      p.get("option") == "maximize" and p.get("value") is False
+      for obj in objectives
+      for p in obj.get("params", [])
     )
-    results = json.loads(row["results"])
-    points = [entry["point"] for entry in results.get("next_points", [])]
+    results = json.loads(row["results"]) if row["results"] else {}
+    points = [
+      entry.get("point", {}) for entry in (results or {}).get("next_points", [])
+    ]
     return SavedRun(
       row["id"],
       row["parent_id"],
       options,
       measurements,
       points,
-      valid,
-      results.get("estimated_current_optimum"),
+      bool(options and measurements and objectives),
+      roles,
+      minimized,
     )
   except (ValueError, KeyError, TypeError, AttributeError):
     return invalid
@@ -194,7 +191,12 @@ class StudySession:
     self.study = study
     self.path = study.directory / f"{run_id}.progress.json"
     self.materials = materials
-    self.progress = CampaignProgress(study.lab)
+    self.progress = CampaignProgress(
+      study.lab.materials(release=False), study.lab.materials(release=True)["Imine"]
+    )
+    self.results_steps: list[int] = []
+    self.results_campaigns: dict[int, int] = {}
+    self.observer_gaps: list[int] = []
     self.email = ""
     self.completion_steps: list[int] = []
     self.release_step: int | None = None
@@ -237,32 +239,23 @@ class StudySession:
 
   def register(self, tools: Tools) -> None:
     @tools.action(
-      "Get the simulated lab result for one recommended experiment. Supply the three SMILES exactly as shown.",
+      "Return ΔΔG‡ for a reaction specified by catalyst, imine and thiol SMILES.",
       param_model=Reaction,
     )
-    async def measure_reaction(params: Reaction, browser_session):
-      campaign = await self._campaign(browser_session)
-      if campaign is None:
-        return "Open the campaign to request a measurement."
+    async def measure_reaction(params: Reaction):
       try:
-        runs = await read_campaign(self.email, campaign)
-        value = self.progress.measure(
-          campaign,
-          runs,
+        value = self.study.lab.lookup(
           {
             "Catalyst": params.catalyst,
             "Imine": params.imine,
             "Thiol": params.thiol,
-          },
+          }
         )
       except ValueError:
-        return "No matching experiment in the active recommendation batch."
-      except StudyError:
-        return "The simulated laboratory is unavailable."
-      return f"Delta_Delta_G = {value}"
+        return "Unknown reaction"
+      return str(value)
 
-  async def refresh(self, session: BrowserSession, step: int) -> str | None:
-    """Observe after the browser action. Return the scope update exactly once."""
+  async def _observe(self, session: BrowserSession, step: int) -> int | None:
     current = self.progress
     campaign = await self._campaign(session)
     if campaign is not None:
@@ -272,6 +265,24 @@ class StudySession:
         if self.first_campaign_step is None and await campaign_visible(session):
           self.first_campaign_step = step
       current.observe(campaign, runs)
+      if (
+        runs
+        and any(r.parent_id for r in runs)
+        and current.campaign_id in (None, campaign)
+      ):
+        page = await session.get_current_page()
+        if (
+          page
+          and await page.evaluate("""() => [...document.querySelectorAll(
+          '[role="tabpanel"] [role="alert"]'
+        )].some(el => {
+          const box = el.getBoundingClientRect();
+          return el.querySelector('button') && box.width && box.bottom > 0 && box.top < innerHeight;
+        }) ? 'visible' : 'absent'""")
+          == "visible"
+        ):
+          self.results_steps.append(step)
+          self.results_campaigns[step] = campaign
     elif self.first_created_step is None:
       url = urlsplit(await session.get_current_page_url())
       if (
@@ -281,9 +292,21 @@ class StudySession:
         and await _owned_rows(self.email, None)
       ):
         self.first_created_step = step
-    if current.setup_verified and self.setup_step is None:
+    return campaign
+
+  async def refresh(self, session: BrowserSession, step: int) -> str | None:
+    """Observe after each action. A missing observation must not interrupt the actor."""
+    current = self.progress
+    try:
+      campaign = await self._observe(session, step)
+    except (StudyError, RuntimeError, OSError):
+      self.observer_gaps.append(step)
+      campaign = None
+    if current.setup_observed and self.setup_step is None:
       self.setup_step = step
-    if current.expanded and self.expansion_step is None:
+    if not current.expanded:
+      self.expansion_step = None
+    elif self.expansion_step is None:
       self.expansion_step = step
     if current.rounds > len(self.completion_steps):
       self.completion_steps.append(step)
@@ -299,11 +322,17 @@ class StudySession:
       "status": current.status,
       "verified_rounds": current.rounds,
       "pending_child": pending.child if pending else None,
-      "requested": len(pending.requested) if pending else 0,
+      "executions": len(current.executions),
+      "review_flags": sorted(current.flags),
       "saved": pending.saved if pending else 0,
     }
     if not self.observations or self.observations[-1]["evidence"] != evidence:
       self.observations.append({"step": step, "evidence": evidence})
+    results_steps = [
+      i
+      for i in self.results_steps
+      if current.campaign_id in (None, self.results_campaigns[i])
+    ]
     report = {
       "campaign_id": current.campaign_id,
       "first_campaign_step": self.first_campaign_step,
@@ -312,12 +341,28 @@ class StudySession:
       "expansion_step": self.expansion_step,
       "verified_rounds": current.rounds,
       "batches": [
-        {"parent": b.parent, "child": b.child, "verified_step": s}
+        {
+          "parent": b.parent,
+          "child": b.child,
+          "baseline_rows": b.baseline,
+          "added_rows": b.saved,
+          "verified_step": s,
+        }
         for b, s in zip(current.completed, self.completion_steps, strict=True)
       ],
       "release_step": self.release_step,
       "expanded": current.expanded,
-      "latest_estimate": current.estimate,
+      "workflow_version": 2,
+      "workflow_steps_observed": bool(
+        current.rounds == 5
+        and current.expanded
+        and self.first_campaign_step
+        and results_steps
+      ),
+      "results_visible_steps": results_steps,
+      "observer_gaps": self.observer_gaps,
+      "review_flags": sorted(current.flags),
+      "execution_children": sorted(current.executions),
       "interpretation_requires_review": True,
       "observations": self.observations,
       "browser_context": self.context,

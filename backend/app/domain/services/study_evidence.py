@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from app.domain.entities.experiment import AgentRun
@@ -82,11 +83,14 @@ def milestones(run: AgentRun, progress: dict) -> dict:
     if completed.get(s.step) == 3:
       verify("rounds_1_3", s.step)
       stage = "expand"
-    if stage == "expand" and (
-      s.step == progress.get("expansion_step") or completed.get(s.step) == 4
-    ):
-      verify(stage, s.step)
-      stage = "rounds_4_5"
+    if stage == "expand":
+      if s.step == progress.get("expansion_step"):
+        verify(stage, s.step)
+        stage = "rounds_4_5"
+      elif completed.get(s.step) == 4:
+        # Continuing a campaign does not demonstrate a scope change.
+        stage = "rounds_4_5"
+        enter(stage, s.step)
     if completed.get(s.step) == 5:
       verify("rounds_4_5", s.step)
       stage = "interpret"
@@ -100,7 +104,14 @@ def milestones(run: AgentRun, progress: dict) -> dict:
     "stages": stages,
     "by_step": by_step,
     "verified_rounds": progress.get("verified_rounds"),
-    "coverage": "trace_and_database" if progress else "trace_only",
+    "coverage": "observer_gaps"
+    if progress.get("observer_gaps")
+    else "trace_and_database"
+    if progress
+    else "trace_only",
+    "results_visible_steps": progress.get("results_visible_steps", []),
+    "review_flags": progress.get("review_flags", []),
+    "workflow_version": progress.get("workflow_version", 1),
   }
 
 
@@ -109,10 +120,13 @@ def technical_flag(s: EventSnapshot) -> str | None:
   result = (s.action_result + " " + " ".join(s.errors)).lower()
   if not s.screenshot or s.action.type == "error":
     return "recording_or_inference"
-  if s.action.type == "measure_reaction" and not s.action_result.startswith(
-    "Delta_Delta_G = "
-  ):
-    return "lab_or_request"
+  if s.action.type == "measure_reaction":
+    try:
+      # Preserve the ability to read the old labelled pilot responses.
+      if not Decimal(s.action_result.removeprefix("Delta_Delta_G = ")).is_finite():
+        return "lab_or_request"
+    except InvalidOperation:
+      return "lab_or_request"
   if s.action.type == "type" and "differs from typed text" in result:
     # This can also be legitimate reformatting. Check the subsequent screen.
     return "input_value_mismatch"

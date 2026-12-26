@@ -55,7 +55,7 @@ shortlist is locked. Avoid repeat exposure to the same task.
 
 | Outcome | Coding |
 |---|---|
-| Completion | Count independent full completions among all attempts. Record assisted and unfinished sessions separately. Require all five tasks in the [rubric](evaluation.md), including interpretation. Do not rank optimization performance. |
+| Completion | Count independent full completions among all attempts. Record assisted and unfinished sessions separately. Require all five tasks in the [rubric](evaluation.md), including finding the results and offering an interpretation. A misunderstanding is coded separately. Never grade the chemical answer or rank optimization performance. |
 | Moments of difficulty | One episode per goal from an explicit difficulty report, help request or three demonstrably failed attempts until recovery or abandonment. Merge overlapping signs. Exclude ordinary waits. Report per-participant counts and how many participants experienced at least one episode. |
 | NASA-TLX | Administer the same unweighted instrument after each attempt. Enter the human score on the 0–100 workload scale, with performance oriented consistently. Report missing responses separately. Never impute agent scores. |
 | Missing features | First ask what would help. Then ask which capability was missing or difficult to find. Count each person once per theme. Verify whether each capability was absent, hard to discover or unclear. |

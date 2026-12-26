@@ -67,7 +67,12 @@ def prepare_denmark(workspace: Path, destination: Path) -> CurryBOLab:
         writer.writerow((*fields, target))
         writer.writerows((*key, full[key]) for key in keys)
     lab = CurryBOLab(
-      options_path, measurements, answers, reserve=reserve, target=target
+      options_path,
+      measurements,
+      answers,
+      reserve=reserve,
+      target=target,
+      additional_observations={k: v for k, v in full.items() if k not in candidates},
     )
     _write_materials(lab, measurements, destination)
     copyfile(STUDY / "brief.md", destination / "initial" / "brief.md")

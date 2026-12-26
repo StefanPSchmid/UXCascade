@@ -57,8 +57,6 @@ def instructions(files: dict[str, Path], mode: EntryMode) -> str:
     return ""
   lines = [
     "Available study files: " + ", ".join(files) + ".",
-    "Use the browser for the task. Tools are separate actions. Never type a tool name in a form.",
-    "Use input with an element index and text to enter data. Copy indices exactly from this screen.",
     "Files are ready to use. Optional read_material(filename, page) previews 10 TSV rows at a time starting at page 1. Previewing a file does not enter it into the website.",
   ]
   if mode != "manual":

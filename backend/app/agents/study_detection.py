@@ -99,7 +99,10 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
   technical = []
   annotations = []
   proposals = []
-  problems = []
+  problems = [
+    {"stage": "observer", "first_step": step, "error": "observation_missing"}
+    for step in progress.get("observer_gaps", [])
+  ]
   tagger = TaggingAgent()
   detector = IssueDetectorAgent()
   last_preview = None
@@ -138,6 +141,8 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
         "button",
         "a",
         "img",
+        "option",
+        "select",
       }:
         flag = flag or "invalid_input_target"
       if (
@@ -155,6 +160,15 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
           "stage": stage,
           "technical_flag": flag,
           "context": context,
+          "results_panel_in_view": s.step in timeline["results_visible_steps"],
+          "workflow_review_flags": next(
+            (
+              o["evidence"].get("review_flags", [])
+              for o in progress.get("observations", [])
+              if o["step"] == s.step
+            ),
+            [],
+          ),
           "verified_at_step": [
             name
             for name, stage_record in timeline["stages"].items()

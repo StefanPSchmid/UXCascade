@@ -182,6 +182,9 @@ verified_at_step and campaign_saved come from the observer. Respect these facts
 even if the agent's reported goal contradicts them. Be alert to an agent trying
 a completed task again. That is a feedback hypothesis to investigate, never
 automatic proof of failure. Cite only steps from the affected stage.
+Saved batches record the process only. Do not grade chemical answers, objective
+values or numerical agreement. Workflow review flags suggest what to inspect.
+A flag alone cannot establish confusion. A panel in view does not prove comprehension.
 Report distinct episodes, each involving one concrete goal at one stage. Cite exact
 steps from this window. A successful action alone is not evidence. Return an empty
 issues array if appropriate. Use three_failed_attempts only for three distinct failed

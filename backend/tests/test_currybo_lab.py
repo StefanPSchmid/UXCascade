@@ -26,7 +26,7 @@ class LabTests(unittest.TestCase):
   def lab(self):
     return CurryBOLab(self.options, self.measurements, self.full, reserve={"A": ["b"]})
 
-  def test_batch_in_request_order_and_expansion(self):
+  def test_lookup_direct_without_batch_or_release(self):
     lab = self.lab()
     self.assertEqual(lab.size(expanded=False), 4)
     self.assertEqual(lab.size(expanded=True), 6)
@@ -35,40 +35,15 @@ class LabTests(unittest.TestCase):
       lab.materials(release=False), {"A": ["a;C", "c;CCC"], "B": ["x;O", "y;N"]}
     )
     self.assertEqual(lab.materials(release=True), {"A": ["b;CC"]})
-    batch = [{"A": "a", "B": "y"}, {"A": "c", "B": "x"}, {"A": "c", "B": "y"}]
-    expected = [{"A": "CCC", "B": "N"}, {"B": "N", "A": "a;C"}, {"A": "c", "B": "x;O"}]
-    self.assertEqual(
-      lab.lookup_batch(batch, recommended=expected, completed_rounds=2),
-      [Decimal("0"), Decimal("0.2"), Decimal("0.6")],
-    )
-    batch[0] = {"A": "CC", "B": "O"}
-    expected[1] = {"A": "b", "B": "x"}
-    with self.assertRaisesRegex(ValueError, "Unavailable"):
-      lab.lookup_batch(batch, recommended=expected, completed_rounds=2)
-    for count in (3, 4):
-      self.assertEqual(
-        lab.lookup_batch(batch, recommended=expected, completed_rounds=count),
-        [Decimal("0.8"), Decimal("0.2"), Decimal("0.6")],
-      )
-    with self.assertRaisesRegex(ValueError, "active round"):
-      lab.lookup_batch(batch, recommended=expected, completed_rounds=5)
+    for alias in ("b", "CC", "b;CC"):
+      self.assertEqual(lab.lookup({"A": alias, "B": "O"}), Decimal("0.8"))
+    self.assertEqual(lab.lookup({"A": "C", "B": "N"}), 0)
 
-  def test_partial_oversized_duplicate_and_mismatched_batches(self):
+  def test_unknown_or_incomplete_reaction(self):
     lab = self.lab()
-    valid = [{"A": "a", "B": "y"}, {"A": "c", "B": "x"}, {"A": "c", "B": "y"}]
-    for bad in (
-      valid[:1],
-      valid[:2],
-      valid + [{"A": "a", "B": "x"}],
-      [*valid[:2], {"A": "C", "B": "N"}],
-      [*valid[:2], {"A": "a", "B": "x"}],
-    ):
-      for request, saved in ((bad, valid), (valid, bad)):
-        with self.subTest(request=request, saved=saved), self.assertRaises(ValueError):
-          lab.lookup_batch(request, recommended=saved, completed_rounds=0)
-    duplicate = [*valid[:2], {"A": "C", "B": "N"}]
-    with self.assertRaisesRegex(ValueError, "distinct"):
-      lab.lookup_batch(duplicate, recommended=duplicate, completed_rounds=0)
+    for bad in ({"A": "missing", "B": "x"}, {"A": "C"}, {"A": "a", "B": "O", "C": "Z"}):
+      with self.assertRaisesRegex(ValueError, "Unknown reaction"):
+        lab.lookup(bad)
 
   def test_incomplete_duplicate_or_invalid_table(self):
     source = self.full.read_text()
@@ -120,12 +95,12 @@ class LabTests(unittest.TestCase):
     batch = [
       dict(Catalyst="A", Imine=i, Thiol=t) for i, t in [(x, "S"), (x, "T"), ("Y", "S")]
     ]
-    with self.assertRaisesRegex(ValueError, "Unavailable reagent in Imine"):
-      lab.lookup_batch(batch, recommended=batch, completed_rounds=2)
     self.assertEqual(
-      lab.lookup_batch(batch, recommended=batch, completed_rounds=3),
+      [lab.lookup(point) for point in batch],
       [Decimal("-0.4"), Decimal("1.3"), Decimal("2")],
     )
+    self.assertEqual(lab.lookup(dict(Catalyst="A", Imine="Y", Thiol="U")), 10)
+    self.assertNotIn("U", lab.materials(release=False)["Thiol"])
     options.write_text(header + "\nA,X,S\nA,X,T\nB,X,S\n")
     with self.assertRaisesRegex(ValueError, "complete study space"):
       prepare_denmark(root, out)

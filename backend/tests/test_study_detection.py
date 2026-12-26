@@ -71,6 +71,28 @@ class StudyDetectionTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(trace["by_step"]["8"], "rounds_4_5")
     self.assertEqual(trace["stages"]["interpret"]["state"], "requires_expert_review")
 
+  def test_skipped_expansion_never_inferred_from_execution(self):
+    events = [event(i, path="/en/campaigns/12") for i in range(1, 10)]
+    report = milestones(
+      recorded(events),
+      dict(
+        first_campaign_step=1,
+        setup_step=2,
+        verified_rounds=5,
+        batches=[{"verified_step": i} for i in (3, 4, 5, 7, 8)],
+      ),
+    )
+    self.assertIsNone(report["stages"]["expand"]["verified_step"])
+    self.assertEqual(report["stages"]["rounds_4_5"]["verified_step"], 8)
+
+  def test_numeric_lab_responses_and_legacy_results(self):
+    for value in ["-0.234", "0", "1.20", "Delta_Delta_G = -0.02"]:
+      self.assertIsNone(technical_flag(event(1, "measure_reaction", result=value)))
+    for value in ["Unknown reaction", "NaN", ""]:
+      self.assertEqual(
+        technical_flag(event(1, "measure_reaction", result=value)), "lab_or_request"
+      )
+
   def test_repeated_click_and_fabricated_quote_are_not_difficulties(self):
     events = [event(i) for i in range(1, 4)]
     trace = milestones(recorded(events), {})
