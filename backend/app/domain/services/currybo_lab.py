@@ -42,7 +42,6 @@ class CurryBOLab:
     full: Path,
     *,
     reserve: Mapping[str, Sequence[str]],
-    additional_observations: Mapping[tuple[str, ...], str] | None = None,
     target: Literal["Yield", "Delta_Delta_G"] = "Yield",
   ):
     self.target = target
@@ -84,16 +83,6 @@ class CurryBOLab:
     seeds = self._load_observations(measurements, expanded=False)
     if any(self._table[key] != value for key, value in seeds.items()):
       raise ValueError("Initial measurements disagree with the answer table")
-    for key, raw in (additional_observations or {}).items():
-      value = Decimal(raw)
-      if (
-        len(key) != len(self.fields)
-        or not all(key)
-        or not value.is_finite()
-        or key in self._table
-      ):
-        raise ValueError("Invalid additional measurement")
-      self._table[key] = value
     self.seeds = seeds
     self.seed_count = len(seeds)
 
@@ -143,13 +132,7 @@ class CurryBOLab:
 
   def lookup(self, condition: Condition) -> Decimal:
     """One deterministic measurement. Only the identity of the reaction matters."""
-    if set(condition) != set(self.fields):
-      raise ValueError("Unknown reaction")
-    values = tuple(condition[f].strip() for f in self.fields)
-    key = tuple(
-      self._aliases[f].get(v, v) for f, v in zip(self.fields, values, strict=True)
-    )
     try:
-      return self._table[key]
-    except KeyError:
+      return self._table[self.key(condition, expanded=True)]
+    except (ValueError, KeyError):
       raise ValueError("Unknown reaction") from None

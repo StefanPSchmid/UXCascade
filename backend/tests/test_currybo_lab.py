@@ -99,7 +99,8 @@ class LabTests(unittest.TestCase):
       [lab.lookup(point) for point in batch],
       [Decimal("-0.4"), Decimal("1.3"), Decimal("2")],
     )
-    self.assertEqual(lab.lookup(dict(Catalyst="A", Imine="Y", Thiol="U")), 10)
+    with self.assertRaisesRegex(ValueError, "Unknown reaction"):
+      lab.lookup(dict(Catalyst="A", Imine="Y", Thiol="U"))
     self.assertNotIn("U", lab.materials(release=False)["Thiol"])
     options.write_text(header + "\nA,X,S\nA,X,T\nB,X,S\n")
     with self.assertRaisesRegex(ValueError, "complete study space"):

@@ -202,8 +202,8 @@ verified test account and the campaign ID in the active localhost URL.
 The lab and observer are independent. The lab takes one reaction through
 `measure_reaction(catalyst, imine, thiol)`. It returns only the signed number
 as text, or `Unknown reaction` for an unrecognized combination. Lookup covers
-all 2,795 rows of the local full table, including combinations outside the
-1,075 study options. No login, active batch, recommendation or configuration
+only the 1,075 reactions in `denmark_options.csv`. The 1,720 other rows in
+`denmark_full.csv` are excluded. No login, active batch, recommendation or configuration
 is required for lookup. Only the materials are released in stages.
 
 The read-only observer tracks a saved campaign, rendered form, settings,

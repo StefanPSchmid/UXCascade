@@ -72,7 +72,6 @@ def prepare_denmark(workspace: Path, destination: Path) -> CurryBOLab:
       answers,
       reserve=reserve,
       target=target,
-      additional_observations={k: v for k, v in full.items() if k not in candidates},
     )
     _write_materials(lab, measurements, destination)
     copyfile(STUDY / "brief.md", destination / "initial" / "brief.md")
