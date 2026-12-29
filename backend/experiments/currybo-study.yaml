@@ -5,8 +5,8 @@ target_url: http://localhost:3000/en
 local_currybo_login: true
 provider: ollama
 model: qwen3.5:9b
-# Provisional budget for one session, including individual cell entry.
-max_steps: 250
+# Browser step limit per persona, including individual cell entry.
+max_steps: 200
 personas_file: currybo-study/personas.yaml
 profiles:
   - Experimental chemist

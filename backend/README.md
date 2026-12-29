@@ -130,8 +130,8 @@ target field. All four modes allow reading the named files and typing.
 
 Manual entry records the text the model chose for each field. It does not
 simulate human keystroke errors. Check recorded values against the source
-and saved site state before interpreting transcription errors. The 250-step
-budget in the sample is provisional.
+and saved site state before interpreting transcription errors. The CurryBO
+study limits each persona to 200 browser steps per run.
 
 Use trusted YAML. `initial_files` is an explicit list of relative paths to
 UTF-8 TSV, CSV or text files with unique filenames. The agent receives only

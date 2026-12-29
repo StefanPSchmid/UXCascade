@@ -2,3 +2,4 @@ docs
 .claude
 design
 /output/
+.DS_Store
