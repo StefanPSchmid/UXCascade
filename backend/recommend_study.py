@@ -27,6 +27,24 @@ FIELDS = [
 ]
 
 
+def ranked_issues(report: dict) -> str:
+  """Show the same review order as the detailed proposals in the JSON report."""
+  if not report["recommendations"]:
+    return "No website proposal passed the evidence filter. See the observations held for review."
+  lines = [
+    "| Rank | Possible issue | Priority | Affected / exposed | Difficulty signals | Severity (0–4) | Proposed change |",
+    "|---:|---|---|---:|---:|---:|---|",
+  ]
+  for rank, item in enumerate(report["recommendations"], start=1):
+    lines.append(
+      f"| {rank} | {cell(item['hypothesis'])} | {item['priority'].capitalize()} "
+      f"| {len(item['affected_runs'])}/{len(item['exposed_runs'])} "
+      f"| {len(item['difficulty_candidate_runs'])} "
+      f"| {item['median_provisional_severity']:g} | {cell(item['proposed_change'])} |"
+    )
+  return "\n".join(lines)
+
+
 def markdown(report: dict) -> str:
   n = len(report["runs"])
   lines = [
@@ -35,6 +53,12 @@ def markdown(report: dict) -> str:
     f"{n} recorded runs · {len(report['recommendations'])} candidate themes · {len(report['gaps'])} runs with review gaps.",
     "",
     "Counts describe model runs. Themes are hypotheses pending review. Each run counts once per theme among runs reaching its stage. Coverage gaps can hide issues.",
+    "",
+    "## Ranked issues",
+    "",
+    ranked_issues(report),
+    "",
+    "## Workflow coverage",
     "",
     "| Stage | Reached | Verified |",
     "|---|---:|---:|",
@@ -47,17 +71,14 @@ def markdown(report: dict) -> str:
     lines.append(
       f"- [{cell(profile)} · {rid}]({rid}.review.md) · {report['verified_rounds'][rid]} verified batches"
     )
-  lines += ["", "## Proposed tests", ""]
-  if not report["recommendations"]:
-    lines.append(
-      "No website proposal passed the evidence filter. Inspect technical events and the separate retrospective feedback below."
-    )
-  for rec in report["recommendations"]:
+  if report["recommendations"]:
+    lines += ["", "## Proposed tests", ""]
+  for rank, rec in enumerate(report["recommendations"], start=1):
     lines.extend(
       [
-        f"### {rec['stage']} / {rec['component']} / {rec['topic']} · {rec['id']}",
+        f"### {rank}. {rec['stage']} / {rec['component']} / {rec['topic']} · {rec['id']}",
         "",
-        f"**{len(rec['affected_runs'])}/{len(rec['exposed_runs'])} exposed runs** · {len(rec['difficulty_candidate_runs'])} with candidate difficulty signals · review priority **{rec['priority']}** · {', '.join(rec['profiles'])}",
+        f"**{len(rec['affected_runs'])}/{len(rec['exposed_runs'])} exposed runs** · {len(rec['difficulty_candidate_runs'])} with candidate difficulty signals · review priority **{rec['priority']}** · {cell(', '.join(rec['profiles']))}",
         "",
         f"- **Hypothesis** — {cell(rec['hypothesis'])}",
         f"- **Proposed change** — {cell(rec['proposed_change'])}",

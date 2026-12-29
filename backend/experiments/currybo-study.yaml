@@ -8,7 +8,11 @@ model: qwen3.5:9b
 # Provisional budget for one session, including individual cell entry.
 max_steps: 250
 personas_file: currybo-study/personas.yaml
-profiles: [P1, P2, P3, P4]
+profiles:
+  - Experimental chemist
+  - Experimental chemist with BO experience
+  - Computational chemist
+  - BO expert
 debrief_file: currybo-study/debrief.md
 brief_file: currybo-study/brief.md
 initial_files:
@@ -17,8 +21,7 @@ initial_files:
 # choice, manual, clipboard, or upload
 entry_mode: choice
 behavior_template: |
-  You are a chemist using CurryBO for the first time. You understand
-  stereoselectivity and can read molecular structures.
+  You are using CurryBO for the first time.
   {persona}
   Work from this experience without deliberately making mistakes or
   assuming that a feature exists. Keep each action description brief.

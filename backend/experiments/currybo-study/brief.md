@@ -1,6 +1,8 @@
 # Which chiral phosphoric acid works best across thiols?
 
-In the following reaction, a thiol adds to an N-acylimine to form an N,S-acetal. The carbon that forms the new carbon–sulfur bond becomes a stereocenter. A chiral phosphoric acid (CPA) catalyst can favor one product enantiomer over the other. The degree of selectivity can change when you change the thiol.
+CurryBO uses Bayesian optimization to recommend each new round of experiments based on earlier results, helping you find a catalyst that works well across different substrates.
+
+In the following reaction, a chiral phosphoric acid (CPA) catalyzes the addition of a thiol to an N-acylimine and can favor one enantiomer of the resulting N,S-acetal.
 
 Your goal is to select **one CPA** that gives the highest average enantioselectivity across the available thiols. Use the supplied N-acylimine, Ph–CH=N–C(O)–Ph. Report enantioselectivity as ΔΔG‡ (`Delta_Delta_G`). For this task, larger values favor the desired enantiomer.
 

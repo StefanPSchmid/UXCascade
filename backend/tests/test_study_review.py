@@ -62,7 +62,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         target_url="http://localhost:3000/en",
         personas_file="profiles.yaml",
         debrief_file="after.md",
-        profiles=["P1", "P4"],
+        profiles=["Experimental chemist", "BO expert"],
         repetitions=2,
       )
       file = folder / "plan.yaml"
@@ -71,19 +71,35 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(config.run_count, 4)
       self.assertNotIn("only post task", config.model_dump_json())
       metadata = config.review_inputs(folder)
-      self.assertEqual(set(metadata["profiles"]), {"P1", "P4"})
+      self.assertEqual(set(metadata["profiles"]), {"Experimental chemist", "BO expert"})
       self.assertEqual(review_prompt(folder, metadata), "only post task")
       (folder / "review_inputs/debrief.md").write_text("changed")
       with self.assertRaises(ValueError):
         review_prompt(folder, metadata)
       for change in (
         dict(profiles=["unknown"]),
-        dict(profiles=["P1", "P1"]),
+        dict(profiles=["Experimental chemist", "Experimental chemist"]),
         dict(traits={"x": ["y"]}),
       ):
         file.write_text(yaml.safe_dump(plan | change))
         with self.assertRaises(ValueError):
           ExperimentConfig.from_file(file)
+
+  def test_current_profiles_share_context_without_assuming_expertise(self):
+    cfg = ExperimentConfig.from_file(ROOT / "experiments/currybo-study.yaml")
+    self.assertEqual(cfg.run_count, 4)
+    self.assertEqual(len(set(cfg.traits["researcher_profile"])), 4)
+    self.assertIn("five years", cfg._profiles["Experimental chemist"])
+    self.assertIn("little chemistry experience", cfg._profiles["BO expert"])
+    self.assertIn("computational chemist", cfg._profiles["Computational chemist"])
+    self.assertIn(
+      "several Bayesian optimization campaigns",
+      cfg._profiles["Experimental chemist with BO experience"],
+    )
+    self.assertNotIn("can read molecular structures", cfg.behavior_template)
+    self.assertIn("CurryBO uses Bayesian optimization", cfg.goals[0])
+    self.assertIn("In the following reaction", cfg.goals[0])
+    self.assertNotIn("additional imines", cfg.goals[0])
 
   async def test_no_future_scope_or_file_payload_and_no_guessed_steps(self):
     events = [event(1, "read_material", result="file payload"), event(2)]

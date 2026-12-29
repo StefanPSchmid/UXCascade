@@ -375,12 +375,18 @@ Interactive docs (Swagger UI) are at [http://localhost:8000/docs](http://localho
 | ruff | `ruff` | Fast linter + formatter (Rust-based, indent: 2 spaces) |
 | ty | `ty` | Fast type checker (Rust-based, Astral, beta) |
 
-### Chemist personas and retrospective debrief
+### Researcher personas and retrospective debrief
 
-The [study plan](experiments/currybo-study.yaml) selects four [chemist profiles](experiments/currybo-study/personas.yaml).
-P1 is the reference. P2 changes lab experience, P3 changes Bayesian optimization experience and P4 changes scientific software familiarity.
-The profiles are design probes. Treat observed differences as exploratory, since these backgrounds do not establish human expertise or typical behavior.
-The default launches one session per profile. Set `profiles: [P1]` for one pilot. Set `repetitions` for repeated trials.
+The [study plan](experiments/currybo-study.yaml) selects four [researcher profiles](experiments/currybo-study/personas.yaml).
+Two experimental chemists share five years of asymmetric synthesis experience
+and differ in prior Bayesian optimization (BO) use. A computational chemist
+brings molecular modeling experience. A BO expert has little chemistry experience.
+All four receive the same two-sentence introduction in the [shared task](experiments/currybo-study/brief.md).
+Historical P1–P4 labels refer only to the original pilot profiles.
+
+The default launches one session per profile. Set `profiles: [Experimental chemist]` for one pilot.
+Set `repetitions` for repeated trials. The profiles explore plausible backgrounds.
+Only the experimental pair holds other stated background factors constant.
 For comparisons, interleave profile order across plans, use the same release and step budget, and report repeated runs within model and persona.
 
 The runner uses the existing persona matrix with one composite trait per profile. It stores the resolved profiles in the manifest, opening instructions in `<run-id>.prompts.json` and a frozen copy of [the debrief](experiments/currybo-study/debrief.md) under `review_inputs/`.
@@ -476,7 +482,11 @@ covers one experiment with a common task, budget and model configuration.
 uv run --locked python recommend_study.py <experiment-uuid>
 ```
 
-Open `recommendations.md` and inspect the linked step evidence. Sources and
+Open `recommendations.md` at **Ranked issues**. The table gives each hypothesis,
+priority, affected and exposed runs, runs with difficulty signals, median severity
+and proposed change. Match its rank to the numbered test and step citations below.
+Within each priority, themes with more affected runs come first. IDs break any
+remaining ties for reproducibility. Inspect the linked step evidence. Sources and
 counts are also in `recommendations.json`. The stage counts separate discovery,
 a saved campaign, a loaded form, configuration, the first three rounds, expansion,
 two further rounds and interpretation. After a controlled fresh login the

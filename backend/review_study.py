@@ -75,7 +75,10 @@ async def review(
         (
           key
           for key, v in descriptions.items()
-          if v == run.persona.traits.get("chemist_profile")
+          if v
+          == run.persona.traits.get(
+            "researcher_profile", run.persona.traits.get("chemist_profile")
+          )
         ),
         "unknown",
       )

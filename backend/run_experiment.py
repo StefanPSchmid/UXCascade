@@ -61,7 +61,7 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Values = Annotated[list[Text], Field(min_length=1)]
 
 
-class ChemistProfile(BaseModel):
+class ResearcherProfile(BaseModel):
   model_config = ConfigDict(extra="forbid", strict=True)
   lab: Text
   optimization: Text
@@ -120,16 +120,16 @@ class ExperimentConfig(BaseModel):
         or Path(source).suffix not in (".yaml", ".yml")
       ):
         raise ValueError("Use a relative YAML file for personas_file")
-      profiles = TypeAdapter(dict[Text, ChemistProfile]).validate_python(
+      profiles = TypeAdapter(dict[Text, ResearcherProfile]).validate_python(
         yaml.safe_load((path.parent / source).read_text(encoding="utf-8"))
       )
       selected = TypeAdapter(Values).validate_python(
         plan.pop("profiles", list(profiles)), strict=True
       )
       if len(set(selected)) != len(selected) or not set(selected) <= profiles.keys():
-        raise ValueError("Choose distinct named chemist profiles")
+        raise ValueError("Choose distinct named researcher profiles")
       descriptions = {name: profiles[name].description() for name in selected}
-      plan["traits"] = {"chemist_profile": list(descriptions.values())}
+      plan["traits"] = {"researcher_profile": list(descriptions.values())}
     debrief = plan.pop("debrief_file", None)
     if debrief is not None and not isinstance(debrief, str):
       raise ValueError("Expected a text file in debrief_file")

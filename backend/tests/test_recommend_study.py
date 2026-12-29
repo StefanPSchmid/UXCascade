@@ -51,6 +51,26 @@ class RecommendationTests(unittest.TestCase):
     with self.assertRaises(ValueError):
       aggregate([a, a])
 
+  def test_ranked_summary_matches_priority_and_evidence_order(self):
+    events = [event(1)]
+    records = [report(rid, events) for rid in ("a", "b", "c")]
+    low = assess(issue(hypothesis="Rare | issue"), events, records[0]["timeline"])
+    high = low | {
+      "topic": "feedback",
+      "severity": 3,
+      "difficulty_candidate": True,
+      "hypothesis": "Unclear feedback",
+    }
+    records[0]["issues"] = [low, high, high]
+    records[1]["issues"] = [high]
+    summary = markdown(aggregate(records))
+    self.assertIn("| 1 | Unclear feedback | High | 2/3 | 2 | 3 |", summary)
+    self.assertIn("| 2 | Rare &#124; issue | Inspect | 1/3 | 0 | 2 |", summary)
+    self.assertLess(
+      summary.index("### 1. discover / home / feedback"),
+      summary.index("### 2. discover / home / navigation"),
+    )
+
   def test_empty_and_no_remote_archive(self):
     doc = aggregate([report("a", [event(1)])])
     self.assertIn("No website proposal", markdown(doc))
