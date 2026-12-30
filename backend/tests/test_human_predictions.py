@@ -189,6 +189,18 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(result["requests"], [ITEM])
     self.assertEqual(client.structured.await_args.kwargs["screens"], {1: b"image"})
 
+  def test_ranking_preserves_more_than_eight_distinct_themes(self):
+    candidates = {i: {"id": i} for i in range(1, 11)}
+    ranking = Ranking(
+      themes=[
+        Theme(representative=i, duplicates=[], reason="supported") for i in candidates
+      ]
+    )
+    self.assertEqual(
+      [g["example"]["id"] for g in groups(ranking, candidates)], list(candidates)
+    )
+    self.assertNotIn("maxItems", Ranking.model_json_schema()["properties"]["themes"])
+
   def test_reject_foreign_or_duplicated_ranking_ids(self):
     item = Theme(representative=1, duplicates=[], reason="test")
     for themes in [

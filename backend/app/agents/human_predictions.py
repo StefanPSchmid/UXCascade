@@ -59,7 +59,7 @@ class Theme(Record):
 
 
 class Ranking(Record):
-  themes: list[Theme] = Field(max_length=8)
+  themes: list[Theme]
 
 
 def action_index(events, progress, timeline, available):

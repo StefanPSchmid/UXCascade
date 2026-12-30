@@ -184,8 +184,8 @@ index per task phase, split when the scope update is released. Two fresh
 requests see the same screens, task and persona. Neither sees the other
 predictions, actor reasoning, progress scores or the old reports. They may
 return no items. Each cites only selected screens. The two ranking calls
-independently group equivalent proposals and select up to eight examples
-per list by likely human relevance and consequence. The ranking calls see
+independently group equivalent proposals and rank all supported themes
+by likely human relevance and consequence. The ranking calls see
 the candidates and evidence descriptions, not the screenshots. Check the
 source images before accepting claims. A sample can miss important views.
 
