@@ -36,6 +36,7 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
       self.plan.pop(name)
     self.plan["traits"] = {"background": ["chemist"]}
     self.plan.pop("denmark_lab_update_file")
+    self.plan.pop("site_adapter")
     self.plan.update(brief_file="brief.md", initial_files=["input.tsv"])
     self.brief = self.root / "brief.md"
     self.brief.write_text("Select a CPA. Use {literal} and ΔΔG‡.")
@@ -123,6 +124,7 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_close_browser_tab_preserves_a_recordable_session(self):
     from app.infrastructure.browser_adapter import _study_navigation
+    from app.infrastructure.currybo_study import PAGE_PATH
 
     result = SimpleNamespace(extracted_content="Closed tab", long_term_memory="")
     original = AsyncMock(return_value=result)
@@ -132,7 +134,7 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
       "close": SimpleNamespace(function=original),
     }
     tools.registry.registry.actions = actions
-    _study_navigation(tools, "http://localhost:3000")
+    _study_navigation(tools, "http://localhost:3000", PAGE_PATH)
     self.assertNotIn("close", actions)
     close = actions["close_browser_tab"].function
     browser = AsyncMock()
@@ -150,7 +152,12 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(original.await_count, 3)
 
   def test_visible_routes_and_no_internal_endpoints(self):
-    from app.infrastructure.browser_adapter import _study_page
+    from functools import partial
+
+    from app.infrastructure.browser_adapter import _study_page as original
+    from app.infrastructure.currybo_study import PAGE_PATH
+
+    _study_page = partial(original, pattern=PAGE_PATH)
 
     origin = "http://localhost:3000"
     for path in [

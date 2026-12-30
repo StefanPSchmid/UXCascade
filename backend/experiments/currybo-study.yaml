@@ -1,3 +1,4 @@
+site_adapter: currybo
 # Scientific study setup. Resolve paths relative to this YAML. Run prepare_currybo.py first.
 denmark_lab_update_file: currybo-study/after-round-3.md
 name: CPA generality study

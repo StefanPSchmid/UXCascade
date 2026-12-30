@@ -208,3 +208,37 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(main(["predict", directory.name]), 0)
       mock.assert_awaited_once_with([directory], cached_only=False)
       launch.assert_not_called()
+
+  async def test_website_replay_and_feedback_use_generic_labels(self):
+    directory = self.study()
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("profiles")
+    manifest.update(workflow_version=1)
+    manifest["config"].update(
+      site_adapter="website",
+      name="Materials explorer",
+      local_currybo_login=False,
+      target_url="https://example.org/",
+    )
+    manifest_path.write_text(json.dumps(manifest))
+    rid = manifest["runs"][0]["id"]
+    (directory / f"{rid}.progress.json").write_text('{"browser_context":{}}')
+    with patch.object(
+      DirectMistral, "_post", new_callable=AsyncMock, side_effect=self.answer
+    ) as post:
+      with self.assertRaisesRegex(ValueError, "one site"):
+        await predict([directory, self.study()])
+      post.assert_not_awaited()
+      folder = await predict([directory])
+      report = (folder / "feedback.html").read_text()
+      self.assertIn("Materials explorer", report)
+      self.assertIn("What researchers may ask for", report)
+      self.assertNotIn("chemist", report)
+      replay = next(folder.glob("*/*.review.html")).read_text()
+      self.assertIn("Completion unverified", replay)
+      self.assertNotIn("CurryBO", replay)
+      self.assertNotIn("batches verified", replay)
+      for call in post.await_args_list:
+        self.assertNotIn("Chemical representation", str(call.args[0]))
+        self.assertNotIn("CurryBO", str(call.args[0]))

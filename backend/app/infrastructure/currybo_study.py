@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from app.domain.services.currybo_lab import CurryBOLab
 from app.domain.services.currybo_progress import CampaignProgress, SavedRun
 from app.infrastructure.currybo_login import ENV_FILE, LOCAL_HOME, START_PAGES
+from app.sites.website import WebsiteSession
 
 if TYPE_CHECKING:
   from browser_use import BrowserSession, Tools
@@ -173,6 +174,13 @@ class Reaction(BaseModel):
   thiol: str
 
 
+# Human-facing routes only. Assets and requests made by the app are unaffected.
+PAGE_PATH = (
+  r"^/(?:en|de|(?:(?:en|de)/)?(?:campaigns(?:/[0-9]+)?|login|pythonLibraries)"
+  r"|docs(?:/[a-zA-Z0-9_-]+)*)?/?$"
+)
+
+
 @dataclass(frozen=True)
 class Study:
   lab: CurryBOLab
@@ -185,14 +193,22 @@ class Study:
   pilot_tools: bool = False
   wait_for_idle: bool = False
 
+  requires_login = True
+  route_pattern = PAGE_PATH
+  tool_instructions = "\nmeasure_reaction(catalyst, imine, thiol) returns ΔΔG‡ for one reaction specified by SMILES."
 
-class StudySession:
+  def released_task(self):
+    return f"{self.update}\nNew study file: {self.imines.name}"
+
+  def session(self, run_id, materials):
+    return StudySession(self, run_id, materials)
+
+
+class StudySession(WebsiteSession):
   """Keep every account's pending measurements and material release independent."""
 
   def __init__(self, study: Study, run_id: str, materials: dict[str, Path]):
-    self.study = study
-    self.path = study.directory / f"{run_id}.progress.json"
-    self.materials = materials
+    super().__init__(study, run_id, materials)
     self.progress = CampaignProgress(
       study.lab.materials(release=False), study.lab.materials(release=True)["Imine"]
     )
@@ -210,24 +226,6 @@ class StudySession:
     self.setup_step: int | None = None
     self.expansion_step: int | None = None
     self.observations: list[dict] = []
-    self.context: dict[str, dict] = {}
-
-  def record_target(
-    self, step: int, selector: str | None, nodes: dict, goal: str | None
-  ) -> None:
-    """Save limited pre-action evidence, including unresolved model targets."""
-    match = re.fullmatch(r"\[data-index='([0-9]+)'\]", selector or "")
-    item = {"reported_goal": (goal or "")[:320]}
-    if match:
-      node = nodes.get(int(match[1]))
-      item["index_found"] = node is not None
-      if node is not None:
-        attrs = node.attributes or {}
-        item["tag"] = node.tag_name
-        if attrs.get("type") != "password":
-          item["name"] = (getattr(node.ax_node, "name", "") or "")[:100]
-          item["placeholder"] = attrs.get("placeholder", "")[:100]
-    self.context[str(step)] = item
 
   async def _campaign(self, session: BrowserSession) -> int | None:
     url = urlsplit(await session.get_current_page_url())
@@ -350,7 +348,7 @@ class StudySession:
       self.release_step = step
       file = self.study.imines
       self.materials[file.name] = file
-      update = f"{self.study.update}\nNew study file: {file.name}"
+      update = self.study.released_task()
     pending = current.pending
     evidence = {
       "campaign_id": campaign,

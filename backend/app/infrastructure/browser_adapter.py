@@ -19,7 +19,6 @@ from ollama import AsyncClient
 from app.agents.ports import BrowserPort, StepData
 from app.core.config import settings
 from app.domain.value_objects.persona import Persona
-from app.infrastructure.currybo_study import Study, StudySession
 from app.infrastructure.mistral import MISTRAL_URL, DirectMistral
 from app.infrastructure.storage_service import get_storage_service
 from app.infrastructure.study_materials import (
@@ -31,10 +30,13 @@ from app.infrastructure.study_materials import (
   pilot_instructions,
   register_material_tools,
 )
+from app.sites.website import WebsiteStudy
 
 if TYPE_CHECKING:
   from browser_use.agent.views import AgentOutput
   from browser_use.browser.views import BrowserStateSummary
+
+  from app.infrastructure.currybo_study import Study
 
 
 async def _wait_for_idle(session, timeout: float = 10.0) -> dict:
@@ -67,6 +69,17 @@ async def _wait_for_idle(session, timeout: float = 10.0) -> dict:
     # A navigation can detach the page. Never retry the user's action.
     status = "unavailable"
   return {"status": status, "seconds": round(clock() - start, 3)}
+
+
+def study_task(task, materials, entry_mode, study):
+  """Build the exact browser task for both execution and offline prompt review."""
+  if materials:
+    task += "\n\n" + instructions(materials, entry_mode)
+  if study:
+    if study.pilot_tools:
+      task += "\n" + pilot_instructions(materials)
+    task += study.tool_instructions
+  return task
 
 
 def _study_action_schema(schema: dict) -> None:
@@ -120,26 +133,19 @@ STUDY_CONTROLS = {
 }
 
 
-# Human-facing routes only. Assets and requests made by the app are unaffected.
-PAGE_PATH = (
-  r"^/(?:en|de|(?:(?:en|de)/)?(?:campaigns(?:/[0-9]+)?|login|pythonLibraries)"
-  r"|docs(?:/[a-zA-Z0-9_-]+)*)?/?$"
-)
-
-
-def _study_page(url: str, origin: str) -> bool:
+def _study_page(url: str, origin: str, pattern: str) -> bool:
   try:
     path = urlsplit(url).path or "/"
     return (
       not path.startswith("//")
       and origin_for(url) == origin
-      and bool(re.fullmatch(PAGE_PATH, path))
+      and bool(re.fullmatch(pattern, path))
     )
   except ValueError:
     return False
 
 
-def _guard_links(origin: str) -> str:
+def _guard_links(origin: str, pattern: str) -> str:
   return """(() => {
     const allowed = new RegExp(PATTERN);
     const check = e => {
@@ -153,18 +159,16 @@ def _guard_links(origin: str) -> str:
     };
     document.addEventListener('click',check,true);
     document.addEventListener('auxclick',check,true);
-  })();""".replace("PATTERN", json.dumps(PAGE_PATH)).replace(
-    "ORIGIN", json.dumps(origin)
-  )
+  })();""".replace("PATTERN", json.dumps(pattern)).replace("ORIGIN", json.dumps(origin))
 
 
-def _study_navigation(tools: browser_use.Tools, origin: str) -> None:
+def _study_navigation(tools: browser_use.Tools, origin: str, pattern: str) -> None:
   # browser-use's domain check alone would allow another service on localhost.
   nav = tools.registry.registry.actions["navigate"]
   original = nav.function
 
   async def within_site(*, params, **kwargs):
-    if not _study_page(str(params.url), origin):
+    if not _study_page(str(params.url), origin, pattern):
       return browser_use.ActionResult(error="Outside the study site")
     return await original(params=params, **kwargs)
 
@@ -261,7 +265,7 @@ class BrowserUseAdapter(BrowserPort):
     observation_only: bool = False,
     materials: dict[str, Path] | None = None,
     entry_mode: EntryMode = "choice",
-    study: Study | None = None,
+    study: Study | WebsiteStudy | None = None,
     prepare_session: Callable[[browser_use.BrowserSession], Awaitable[str | None]]
     | None = None,
   ) -> None:
@@ -378,16 +382,14 @@ class BrowserUseAdapter(BrowserPort):
     pending: StepData | None = None
     step_count = 0
     materials = self._materials.copy()
-    if materials:
-      task += "\n\n" + instructions(materials, self._entry_mode)
+    task = study_task(task, materials, self._entry_mode, self._study)
     study = None
     if self._study:
-      if not run_id or not self._prepare_session or not materials:
+      if not run_id or (
+        self._study.requires_login and (not self._prepare_session or not materials)
+      ):
         raise ValueError("A study requires a run, login and materials")
-      study = StudySession(self._study, run_id, materials)
-      if self._study.pilot_tools:
-        task += "\n" + pilot_instructions(materials)
-      task += "\nmeasure_reaction(catalyst, imine, thiol) returns ΔΔG‡ for one reaction specified by SMILES."
+      study = self._study.session(run_id, materials)
     prompt = json.dumps({"system": behavior_prompt, "task": task}, ensure_ascii=False)
 
     if study and self._study:
@@ -525,22 +527,30 @@ class BrowserUseAdapter(BrowserPort):
           await agent.browser_session.navigate_to(url)
       elif study:
         current = await agent.browser_session.get_current_page_url()
-        if not _study_page(current, origin_for(url)):
+        if not _study_page(current, origin_for(url), study.study.route_pattern):
           await agent.browser_session.navigate_to(url)
-      if self._materials:
+      if self._materials or study:
         # A new tab has a different CDP target. Keep its clipboard private too.
         target = agent.browser_session.agent_focus_target_id
         if target and target not in clipboard_tabs:
           cdp = await agent.browser_session.get_or_create_cdp_session()
           await cdp.cdp_client.send.Page.addScriptToEvaluateOnNewDocument(
             params={
-              "source": clipboard_script(
-                origin_for(url),
-                self._entry_mode,
-                clipboard_key,
-                history=bool(self._study and self._study.pilot_tools),
+              "source": (
+                clipboard_script(
+                  origin_for(url),
+                  self._entry_mode,
+                  clipboard_key,
+                  history=bool(self._study and self._study.pilot_tools),
+                )
+                if self._materials
+                else ""
               )
-              + (_guard_links(origin_for(url)) if study else ""),
+              + (
+                _guard_links(origin_for(url), study.study.route_pattern)
+                if study
+                else ""
+              ),
               "runImmediately": True,
             },
             session_id=cdp.session_id,
@@ -554,10 +564,10 @@ class BrowserUseAdapter(BrowserPort):
     if self._materials:
       profile.permissions = []
     tools = None
-    if self._observation_only or self._prepare_session or self._materials:
+    if self._observation_only or self._prepare_session or self._materials or study:
       tools = browser_use.Tools()
       allowed = {"scroll", "done"}
-      if study:
+      if study and not self._observation_only:
         allowed.update(STUDY_CONTROLS)
       elif not self._observation_only:
         allowed.update({"click", "input", "select_dropdown", "dropdown_options"})
@@ -572,8 +582,8 @@ class BrowserUseAdapter(BrowserPort):
           origin_for(url),
           pilot_tools=bool(self._study and self._study.pilot_tools),
         )
-      if study:
-        _study_navigation(tools, origin_for(url))
+      if study and not self._observation_only:
+        _study_navigation(tools, origin_for(url), study.study.route_pattern)
         study.register(tools)
 
     open_target = bool(

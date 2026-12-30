@@ -221,7 +221,10 @@ def portable_report(
     path = directory / name
     return json.loads(path.read_text()) if path.exists() else {}
 
+  from app.sites import recorded_site
+
   manifest = read("manifest.json")
+  site = recorded_site(manifest) if forecast_dir else None
   progress = read(f"{run.id}.progress.json")
   prompts = read(f"{run.id}.prompts.json")
   questions = directory / "review_inputs/debrief.md"
@@ -301,9 +304,16 @@ def portable_report(
   data = dict(
     events=events,
     identity=f"{manifest.get('config', {}).get('model', '')} · {profile} · {run.id} · Local record, no network requests",
-    outcome=f"{profile} · {len(events)} steps · {progress.get('verified_rounds', '?')}/5 batches verified",
+    outcome=f"{profile} · {len(events)} steps · "
+    + (
+      site.outcome(progress)
+      if site
+      else f"{progress.get('verified_rounds', '?')}/5 batches verified"
+    ),
     prompt=prompts.get("system", "") + "\n\n" + prompts.get("task", run.goal),
-    questions=(
+    questions=report["review_questions"]
+    if site and site.key == "website"
+    else (
       f"Released after step {release}"
       if release
       else "Scope update withheld during this run"
@@ -324,6 +334,14 @@ def portable_report(
   output = template.read_text().replace(
     "__RECORD__", json.dumps(data, ensure_ascii=True).replace("<", "\\u003c")
   )
+  if forecast_dir:
+    output = output.replace("img-src data:;", "img-src data: 'self' file:;")
+  if site and site.key == "website":
+    output = (
+      output.replace("CurryBO · Pilot review", "Website · Pilot review", 1)
+      .replace("CurryBO campaign review", "Website review", 1)
+      .replace("Scope update and retrospective questions", "Review questions", 1)
+    )
   ((forecast_dir or directory) / f"{run.id}.review.html").write_text(
     output, encoding="utf-8"
   )

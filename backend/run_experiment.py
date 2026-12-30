@@ -9,12 +9,10 @@ import json
 import os
 import platform
 import subprocess
-from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from string import Formatter
-from tempfile import TemporaryDirectory
-from typing import Annotated
+from typing import Annotated, Literal
 
 import yaml
 from ollama import AsyncClient
@@ -34,11 +32,9 @@ from pydantic import (
 from app.agents.simulation_agent import BEHAVIOR_PROMPT, TASK_PROMPT, SimulationAgent
 from app.core.config import settings
 from app.domain.entities.experiment import Experiment
-from app.domain.services.currybo_lab import CurryBOLab
 from app.domain.services.persona_matrix import PersonaMatrix
 from app.domain.value_objects.persona import TraitConfig
-from app.infrastructure.currybo_login import START_PAGES, sign_in
-from app.infrastructure.currybo_study import Study, StudyError, check_study_mode
+from app.infrastructure.currybo_study import StudyError
 from app.infrastructure.event_bus import IWebSocketManager
 from app.infrastructure.mistral import FLASH, MISTRAL_URL, DirectMistral
 from app.infrastructure.orchestration.simulation_runner import SimulationRunner
@@ -54,7 +50,7 @@ from app.infrastructure.study_materials import (
   read_input,
   snapshot_files,
 )
-from prepare_currybo import prepare_denmark
+from app.sites import site_for
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT.parent / "output" / "experiments"
@@ -85,6 +81,7 @@ class ExperimentConfig(BaseModel):
   repetitions: PositiveInt = 1
   max_steps: PositiveInt = SimulationAgent.MAX_STEPS
   observation_only: bool = False
+  site_adapter: Literal["currybo", "website"] | None = None
   local_currybo_login: bool = False
   entry_mode: EntryMode = "choice"
   denmark_lab_update_file: Text | None = None
@@ -93,9 +90,7 @@ class ExperimentConfig(BaseModel):
   study_history_items: int | None = Field(default=None, ge=6)
   _profiles: dict[str, str] = PrivateAttr(default_factory=dict)
   _debrief: str = PrivateAttr(default="")
-  _lab: CurryBOLab | None = PrivateAttr(default=None)
-  _update: str = PrivateAttr(default="")
-  _imines: str = PrivateAttr(default="")
+  _study_inputs: object | None = PrivateAttr(default=None)
   _files: dict[str, str] = PrivateAttr(default_factory=dict)
   behavior_template: str = BEHAVIOR_PROMPT
   task_template: str = TASK_PROMPT
@@ -175,24 +170,8 @@ class ExperimentConfig(BaseModel):
       or not config.denmark_lab_update_file
     ):
       raise ValueError("Pilot tools require a clipboard-enabled reaction study")
-    if config.denmark_lab_update_file:
-      if not config.local_currybo_login or not files:
-        raise ValueError("The study lab requires local sign-in and initial files")
-      config._update = read_input(
-        path.parent, config.denmark_lab_update_file, brief=True
-      )
-      with TemporaryDirectory() as tmp:
-        folder = Path(tmp)
-        config._lab = prepare_denmark(ROOT.parent.parent, folder)
-        expected = {
-          name: read_input(folder / "initial", name)
-          for name in ("measurements.tsv", "options.tsv")
-        }
-        if config.initial_files != expected:
-          raise ValueError(
-            "Use only the two original study TSV files from prepare_currybo.py"
-          )
-        config._imines = read_input(folder / "after-round-3", "options.tsv")
+    if config.site_adapter:
+      config._study_inputs = site_for(config.site_adapter).load(config, path.parent)
     return config
 
   def review_inputs(self, directory: Path) -> dict:
@@ -204,23 +183,10 @@ class ExperimentConfig(BaseModel):
       metadata["debrief_sha256"] = digest(self._debrief)
     return metadata
 
-  def prepare_study(self, directory: Path) -> Study | None:
-    if not self.denmark_lab_update_file:
-      return None
-    if not self._lab:
-      raise StudyError("Load a study with ExperimentConfig.from_file")
-    filename = "additional-imines.tsv"
-    files = snapshot_files(directory / "delayed", {filename: self._imines})
-    return Study(
-      self._lab,
-      self._update,
-      files[filename],
-      directory,
-      str(self.target_url),
-      self.study_history_items,
-      pilot_tools=self.pilot_tools,
-      wait_for_idle=self.wait_for_idle,
-    )
+  def prepare_study(self, directory: Path):
+    if self.site_adapter:
+      return site_for(self.site_adapter).prepare(self, directory)
+    return None
 
   @property
   def initial_files(self) -> dict[str, str]:
@@ -228,8 +194,18 @@ class ExperimentConfig(BaseModel):
 
   @model_validator(mode="after")
   def check_inputs(self):
-    if self.local_currybo_login and str(self.target_url) not in START_PAGES:
-      raise ValueError(f"Local CurryBO sign-in requires one of {START_PAGES}")
+    if self.site_adapter is None and self.denmark_lab_update_file:
+      self.site_adapter = "currybo"
+    if self.site_adapter == "website" and (
+      self.local_currybo_login or self.denmark_lab_update_file or self.pilot_tools
+    ):
+      raise ValueError(
+        "Website plans cannot use CurryBO login, pilot tools or laboratory"
+      )
+    if self.site_adapter == "currybo" and not self.denmark_lab_update_file:
+      raise ValueError("CurryBO studies require a lab update file")
+    if self.local_currybo_login:
+      site_for("currybo").validate_login(str(self.target_url))
     if self.target_url.username or self.target_url.password or self.target_url.query:
       raise ValueError("Use a target URL without credentials or a query string")
     if "_url" in self.traits:
@@ -346,34 +322,31 @@ async def execute(
     if study:
       from app.infrastructure.browser_adapter import STUDY_CONTROLS
 
+      adapter = site_for(config.site_adapter)
       manifest.update(
-        workflow_version=4,
         study_reviewer=FLASH
         if config.provider == "compatible"
         and config.model == FLASH
         and settings.COMPATIBLE_BASE_URL.rstrip("/") == MISTRAL_URL
         else "local",
-        browser_controls=sorted(
+        browser_controls=["done", "scroll"]
+        if config.observation_only
+        else sorted(
           (STUDY_CONTROLS - {"close"})
-          | {"close_browser_tab", "hover", "write_note", "read_notes"}
+          | {"close_browser_tab", "hover"}
+          | ({"write_note", "read_notes"} if config.initial_files else set())
           | (
             {"read_clipboard"}
-            if config.entry_mode in ("choice", "clipboard")
+            if config.initial_files and config.entry_mode in ("choice", "clipboard")
             else set()
           )
         ),
-        laboratory="single_reaction",
         history_limit=study.history_items,
+        study_settle_seconds=study.settle_seconds,
+        ollama_study_single_tool=config.provider == "ollama",
+        ollama_study_index_constraint=False,
       )
-      manifest["ollama_study_single_tool"] = config.provider == "ollama"
-      manifest["study_settle_seconds"] = study.settle_seconds
-      manifest["ollama_study_index_constraint"] = False
-      manifest["after_round_3"] = {
-        "brief": study.update,
-        "file": study.imines.name,
-        "sha256": digest(study.imines.read_text(encoding="utf-8")),
-      }
-      await asyncio.to_thread(check_study_mode, study.start_url)
+      manifest.update(await adapter.metadata(study))
     files = snapshot_files(directory / "inputs", config.initial_files)
     if files:
       manifest["initial_files"] = {
@@ -402,7 +375,7 @@ async def execute(
       materials=files,
       study=study,
       entry_mode=config.entry_mode,
-      prepare_session=partial(sign_in, start_url=str(config.target_url))
+      prepare_session=site_for("currybo").login(str(config.target_url))
       if config.local_currybo_login
       else None,
     )
@@ -450,20 +423,7 @@ async def execute(
           progress = (
             json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
           )
-          summary["verified_rounds"] = progress.get("verified_rounds")
-          summary["skipped_executions"] = progress.get("skipped_executions", {})
-          summary["proposal_counts"] = progress.get("proposal_counts", {})
-          summary["interpretation_requires_review"] = True
-          summary["workflow_steps_observed"] = progress.get(
-            "workflow_steps_observed", False
-          )
-          summary["observer_gaps"] = progress.get("observer_gaps", [])
-          summary["expanded"] = progress.get("expanded", False)
-          summary["results_visible_steps"] = progress.get("results_visible_steps", [])
-          summary["review_flags"] = progress.get("review_flags", [])
-          summary["success_without_verified_batches"] = bool(
-            run.success and progress.get("verified_rounds") != 5
-          )
+          summary.update(adapter.summarize(progress, run.success))
         summaries.append(summary)
         print(json.dumps(summary))
       incomplete = (
@@ -479,7 +439,7 @@ async def execute(
       if incomplete:
         return 1
       if study:
-        return 0 if all(r["workflow_steps_observed"] for r in summaries) else 3
+        return adapter.exit_status(summaries)
       return 0 if all(r["agent_reported_success"] for r in summaries) else 3
   except (Exception, asyncio.CancelledError) as exc:
     manifest.update(

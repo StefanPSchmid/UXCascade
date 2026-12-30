@@ -192,6 +192,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       pt | {TARGET: str(v)} for pt, v in zip(points, [values[0], values[2], values[1]])
     )
     p.observe(12, self.runs, 4)
+    assert p.pending is not None
     self.assertEqual(
       [x["status"] for x in p.pending.checks],
       ["no_prior_matching_lookup", "value_mismatch", "value_mismatch"],
@@ -200,12 +201,14 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     self.child.measurements[2][TARGET] = str(values[1])
     self.child.measurements[3][TARGET] = str(values[2])
     p.observe(12, self.runs, 6)
+    assert p.pending is not None
     self.assertEqual(p.pending.matched, 2)
     self.assertEqual(p.rounds, 0)
     self.child.measurements.pop(1)
     p.observe(12, self.runs, 7)
     self.child.measurements.extend([points[0] | {TARGET: "-0.10"}] * 2)
     p.observe(12, self.runs, 8)
+    assert p.pending is not None
     self.assertEqual(p.pending.checks[0]["status"], "duplicate_row")
     self.child.measurements.pop()
     p.observe(12, self.runs, 9)
@@ -226,6 +229,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     )
     self.runs.append(grandchild)
     p.observe(12, self.runs, 3)
+    assert p.pending is not None
     self.assertEqual(p.pending.parent, 2)
     self.assertEqual(p.skipped, {2: 1})
     for pt in self.child.recommendations:
@@ -243,6 +247,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       SavedRun(3, 2, self.child.options, self.child.measurements.copy(), [], True)
     )
     p.observe(12, self.runs, 1)
+    assert p.pending is not None
     self.assertEqual(p.pending.child, 2)
     self.parent.recommendations = self.points[:1]
     self.child.measurements.clear()
@@ -280,6 +285,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     self.child.measurements.extend([pt | {TARGET: "0"} for pt in self.points[:2]])
     self.child.measurements.append(self.points[2] | {TARGET: ""})
     p.observe(12, self.runs)
+    assert p.pending is not None
     self.assertEqual(p.pending.saved, 2)
     other = study.SavedRun(
       3, 1, self.parent.options, self.parent.measurements.copy(), [], True
@@ -287,6 +293,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     self.runs.append(other)
     other.measurements.append(self.points[2] | {TARGET: "0"})
     p.observe(12, self.runs)
+    assert p.pending is not None
     self.assertEqual(p.pending.saved, 1)
     self.assertEqual(p.rounds, 0)
     other.measurements.extend(self.child.measurements[1:3])
@@ -439,13 +446,13 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       self.assertFalse(partial.configured)
       self.assertTrue(partial.options)
       progress = self.session.progress
-      self.assertTrue(
-        progress.initial_options_evidence([partial])["matches_initial_files"]
-      )
+      evidence = progress.initial_options_evidence([partial])
+      assert evidence is not None
+      self.assertTrue(evidence["matches_initial_files"])
       partial.options["my CPA"][0] = "incorrect"
-      self.assertFalse(
-        progress.initial_options_evidence([partial])["matches_initial_files"]
-      )
+      evidence = progress.initial_options_evidence([partial])
+      assert evidence is not None
+      self.assertFalse(evidence["matches_initial_files"])
       self.assertEqual(progress.rounds, 0)
 
   def test_study_startup_checks(self):
@@ -498,7 +505,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       return self.lab
 
     path = self.root / "example.yaml"
-    with patch("run_experiment.prepare_denmark", generate):
+    with patch("app.sites.currybo.prepare_denmark", generate):
       path.write_text(yaml.safe_dump(plan))
       config = ExperimentConfig.from_file(path)
       self.assertNotIn("new imines", config.model_dump_json())

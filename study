@@ -3,6 +3,12 @@
 set -eu
 cd "$(dirname "$0")/backend"
 
+if [ "${1:-}" = services ]; then
+  export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
+  cd ..
+  exec docker compose up -d db minio
+fi
+
 if [ "${1:-}" = start ]; then
   if [ "$#" -ne 1 ]; then
     echo "Usage: ./study start" >&2

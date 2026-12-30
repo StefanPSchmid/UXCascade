@@ -119,6 +119,44 @@ Use study data only. Flash studies now produce **two ranked predictions**
 about people. One describes likely difficulties. The other lists changes
 researchers may request, including improvements to successful interactions.
 
+### Using another AI4Science website
+
+Run the target application separately. A repository needs its own server
+running first. A live site only needs a URL and permission to exercise the
+intended workflow. Use test data. Browser actions can change live data,
+and the Flash route sends selected content and images to Mistral.
+
+1. Copy [the example plan](experiments/website.yaml) and edit its name,
+   starting URL, traits, task, and step limit. Use a single origin, with
+   no credentials or query string in the starting URL. For exploration
+   limited to scrolling and finishing, set `observation_only: true`.
+2. From the repository root, check the plan offline with
+   `./study run --config backend/experiments/website.yaml --dry-run`.
+3. With the backend installed and database migrations applied,
+   `./study services` starts only UXCascade's PostgreSQL and MinIO.
+   Start the target application yourself if using a local URL.
+4. Run `./study run --config backend/experiments/website.yaml` for paid
+   Flash browsing and review. The launcher uses Flash by default and runs
+   every configured trait combination in a custom plan. For Qwen capture
+   only, add `--local --browser-only`. The lower-level `run_experiment.py`
+   honors other providers in YAML and performs capture only.
+
+The [website adapter](app/sites/website.py) uses the visible interface,
+records control labels and screenshots and leaves completion unverified.
+The browser's success flag is a self-report. The
+[generic reviewers](experiments/website/prediction/) assess data
+representation in place of chemical representation. Keep sites separate
+when combining reports. The generic mode has no automatic login, simulated
+lab, task release or private database access. Sites requiring these need
+their own adapter, as illustrated by the [CurryBO adapter](app/sites/currybo.py).
+CurryBO's `./study start` and `./study run` retain the original defaults.
+
+Run `uv run --locked python export_study_prompts.py` from `backend` to
+regenerate the CurryBO persona and instruction sheet in
+`output/personas-and-prompts.html` and Markdown. This uses local study
+materials only. The two visual prediction reviewers are independent of
+the earlier text-only debrief.
+
 ### Reviewing saved Flash recordings
 
 From the repository root, substitute the printed experiment IDs. These

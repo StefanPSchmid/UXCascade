@@ -33,6 +33,8 @@ a{color:#066455;text-underline-offset:3px}footer{margin-top:1.7rem;border-top:1p
 
 
 def render_predictions(folder: Path, result: dict, experiments: Path):
+  audience = result.get("audience", "chemist")
+  name = result.get("site", "CurryBO")
   records = {r["run"]: r for r in result["recordings"]}
   names = {run: f"R{i}" for i, run in enumerate(records, 1)}
   included = [r for r in records.values() if not r["excluded"]]
@@ -43,12 +45,12 @@ def render_predictions(folder: Path, result: dict, experiments: Path):
   audit = f"predictions-{fingerprint(result)}.json"
   page = [
     '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
-    f"<title>CurryBO · Predicted feedback</title><style>{STYLE}</style><main>",
-    f"<header>CURRYBO &nbsp; / &nbsp; UX STUDY</header><h1>Predicted chemist feedback</h1><strong>{escape(profiles)}</strong>",
+    f"<title>{escape(name)} · Predicted feedback</title><style>{STYLE}</style><main>",
+    f"<header>{escape(name.upper())} &nbsp; / &nbsp; UX STUDY</header><h1>Predicted {escape(audience)} feedback</h1><strong>{escape(profiles)}</strong>",
     f"<small>{coverage}</small><p>{caveat}</p>",
   ]
   md = [
-    "# CurryBO · Predicted chemist feedback",
+    f"# {cell(name)} · Predicted {cell(audience)} feedback",
     "",
     cell(profiles),
     "",
@@ -74,6 +76,7 @@ def render_predictions(folder: Path, result: dict, experiments: Path):
 
   for kind in KINDS:
     title, heading = HEADINGS[kind]
+    title = title.replace("chemist", escape(audience))
     page.append(f"<section><h2>{title}</h2>")
     md.extend(["## " + title, ""])
     if not result[kind]:

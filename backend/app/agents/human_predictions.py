@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,14 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agents.study_review import compact_event
 from app.domain.services.study_evidence import technical_flag
 from app.infrastructure.mistral import FLASH
+from app.sites.website import Website
 
-PROMPTS = Path(__file__).resolve().parents[2] / "experiments/currybo-study/prediction"
 KINDS = ("difficulties", "requests")
 Axis = Literal[
   "Navigation",
   "Misunderstandings",
   "Scientific explanations",
   "Chemical representation",
+  "Data representation",
   "Visualization",
   "Workflow efficiency",
   "Missing features",
@@ -60,10 +60,6 @@ class Theme(Record):
 
 class Ranking(Record):
   themes: list[Theme] = Field(max_length=8)
-
-
-def prompt(name):
-  return (PROMPTS / f"{name}.md").read_text(encoding="utf-8")
 
 
 def action_index(events, progress, timeline, available):
@@ -128,7 +124,9 @@ def save(path, value):
   tmp.replace(path)
 
 
-async def ask(client, folder, role, system, data, model, *, screens=None, choices=None):
+async def ask(
+  client, folder, role, system, data, model, *, screens=None, choices=None, site=Website
+):
   """Cache each call by its exact instructions, schema, input and image bytes."""
   schema = model.model_json_schema()
   if choices:
@@ -136,6 +134,12 @@ async def ask(client, folder, role, system, data, model, *, screens=None, choice
     if model is Selection:
       defs["Exposure"]["properties"]["step"]["enum"] = choices
     if model is Forecast:
+      axis = defs["Prediction"]["properties"]["axis"]
+      axis["enum"] = [
+        x
+        for x in axis["enum"]
+        if not x.endswith(" representation") or x == site.representation
+      ]
       defs["Prediction"]["properties"]["steps"]["items"]["enum"] = choices
     if model is Ranking:
       props = defs["Theme"]["properties"]
@@ -178,7 +182,7 @@ def accept(items, allowed):
   return valid, rejected
 
 
-async def predict_section(client, folder, profile, task, rows, images):
+async def predict_section(client, folder, profile, task, rows, images, site=Website):
   allowed = [x["step"] for x in rows if x["eligible"]]
   result = {
     "steps": [rows[0]["step"], rows[-1]["step"]],
@@ -194,7 +198,7 @@ async def predict_section(client, folder, profile, task, rows, images):
     client,
     folder,
     "ExposureTagger",
-    prompt("tagging"),
+    site.prompt("tagging"),
     data,
     Selection,
     choices=allowed,
@@ -212,11 +216,12 @@ async def predict_section(client, folder, profile, task, rows, images):
       client,
       folder,
       role,
-      prompt("shared") + "\n" + prompt(kind),
+      site.prompt("shared") + "\n" + site.prompt(kind),
       data,
       Forecast,
       screens=screens,
       choices=list(screens),
+      site=site,
     )
     result[kind], bad = accept(forecasts.items, screens)
     result["rejected"].extend(dict(kind=kind, item=i) for i in bad)
@@ -245,7 +250,7 @@ def groups(ranking, candidates):
   return output
 
 
-async def rank(client, folder, kind, items):
+async def rank(client, folder, kind, items, site=Website):
   candidates = dict(enumerate(items, 1))
   if not candidates:
     return []
@@ -260,7 +265,7 @@ async def rank(client, folder, kind, items):
     client,
     folder,
     kind.title() + "Ranking",
-    prompt("ranking"),
+    site.prompt("ranking"),
     data,
     Ranking,
     choices=list(candidates),

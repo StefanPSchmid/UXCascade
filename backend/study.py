@@ -29,9 +29,12 @@ def parse_args(argv: list[str] | None):
   run = commands.add_parser(
     "run", help="Start fresh sessions and review with the selected model"
   )
+  run.add_argument(
+    "--config", type=Path, help="Website plan (default is the CurryBO study)"
+  )
   profiles = run.add_mutually_exclusive_group()
   profiles.add_argument(
-    "--persona", default=DEFAULT_PERSONA, help="Default: %(default)s"
+    "--persona", help="Profile to run (CurryBO default is Experimental chemist)"
   )
   profiles.add_argument(
     "--all", action="store_true", help="Use all configured personas"
@@ -83,11 +86,21 @@ def parse_args(argv: list[str] | None):
 
 def plan(args: argparse.Namespace) -> ExperimentConfig:
   config = ExperimentConfig.from_file(
-    PLAN,
-    persona=None if args.all else args.persona,
+    args.config or PLAN,
+    persona=None
+    if args.all
+    else (args.persona or (None if args.config else DEFAULT_PERSONA)),
     provider="ollama" if args.local else "compatible",
     model="qwen3.5:9b" if args.local else "mistral-5-flash",
   )
+  if args.config and config.site_adapter != "website":
+    raise ValueError(
+      "Use --config for site_adapter: website plans. Omit it for CurryBO."
+    )
+  if args.config and (args.task_card or args.pilot_tools):
+    raise ValueError("The task card and pilot tools are specific to the CurryBO study")
+  if args.config and args.local and not args.browser_only:
+    raise ValueError("Use --browser-only with local models for generic websites")
   if args.wait_for_idle:
     config.wait_for_idle = True
   if args.task_card:
@@ -114,12 +127,14 @@ async def analyze(directory: Path) -> int:
   if not (directory / "manifest.json").is_file():
     raise ValueError(f"No saved experiment at {directory}")
   try:
-    if (
-      json.loads((directory / "manifest.json").read_text()).get("study_reviewer")
-      == FLASH
-    ):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if manifest.get("study_reviewer") == FLASH:
       await predict([directory])
       return 0
+    if manifest["config"].get("site_adapter") == "website":
+      raise ValueError(
+        "Website predictions require a study recorded with Flash review enabled"
+      )
     await review(directory, detect_issues=True, archive=True)
     propose(directory)
   except Exception:
@@ -141,7 +156,8 @@ async def launch(args: argparse.Namespace) -> int:
     return await analyze(OUTPUT / str(args.experiment))
 
   config = plan(args)
-  print("Personas:", ", ".join(config._profiles))
+  print("Site:", config.target_url)
+  print("Personas:", ", ".join(config._profiles) or config.traits)
   print(
     f"{config.model} | {config.run_count} run(s) | up to {config.max_steps} browser steps each"
   )
@@ -168,7 +184,10 @@ async def launch(args: argparse.Namespace) -> int:
   if status == 3:
     print("Recording saved. At least one session did not complete the workflow.")
   if args.browser_only:
-    print(f"Review later with ./study review {experiment.id}")
+    if args.config and args.local:
+      print("Saved local browser trace in", directory)
+    else:
+      print(f"Review later with ./study review {experiment.id}")
   else:
     await analyze(directory)
   return status

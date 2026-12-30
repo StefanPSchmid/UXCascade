@@ -1,0 +1,22 @@
+# Replace the URL with a running local app or a permitted HTTPS site.
+site_adapter: website
+name: Materials explorer
+target_url: http://localhost:8000/
+provider: compatible
+model: mistral-5-flash
+max_steps: 40
+observation_only: false
+traits:
+  background:
+    - I study materials experimentally and use spreadsheets to compare reported properties.
+goals:
+  - Find a material of interest and explain which measurements and units are shown. Identify the data source if possible.
+behavior_template: |
+  You are visiting this scientific website for the first time.
+  {persona}
+  Choose your own route. Use visible information and one browser action at a time.
+  Stay on this website. Do not create accounts, submit changes or contact anyone.
+  Finish with done. Explain what you found and mark unfinished work as unsuccessful.
+task_template: |
+  Start at {site_url}.
+  {focus_bullets}
