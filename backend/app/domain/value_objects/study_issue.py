@@ -74,4 +74,4 @@ class StudyIssue(BaseModel):
 
 
 class StudyIssues(BaseModel):
-  issues: list[StudyIssue] = Field(max_length=5)
+  issues: list[StudyIssue]

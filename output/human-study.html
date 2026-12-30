@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CurryBO · Human evaluation study</title>
+<style>
+  :root{--ink:#183330;--green:#09564c;--muted:#50655f;--accent:#98421e;--rule:#ccd8d1;--tint:#e9f3ee}
+  *{box-sizing:border-box}
+  body{margin:0;background:#eef1ec;color:var(--ink);font:16px/1.52 system-ui,-apple-system,sans-serif}
+  main{max-width:1020px;margin:32px auto;background:#fffefa;padding:36px clamp(23px,5vw,64px) 40px;border-top:6px solid var(--green)}
+  header,footer{display:flex;justify-content:space-between;align-items:center;gap:16px}
+  header{color:var(--green);font-size:.78rem;letter-spacing:.14em;font-weight:750;text-transform:uppercase}
+  button{font:600 .84rem system-ui;color:var(--green);background:transparent;padding:.6rem .95rem;border:1px solid var(--green);border-radius:6px;cursor:pointer}
+  button:hover{color:white;background:var(--green)}
+  a{color:var(--green);text-underline-offset:3px}
+  :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+  h1,h2{font-family:Georgia,serif;font-weight:400;letter-spacing:-.035em;line-height:1.12}
+  h1{font-size:clamp(2.35rem,5.6vw,3.8rem);margin:.4em 0 .2em}
+  h2{font-size:1.8rem;margin:0 0 .45em}
+  h3{font-size:1rem;margin:0 0 .3em}
+  p{margin:0}
+  .lead{font-size:1.15rem;max-width:75ch;color:var(--muted)}
+  section{border-top:1px solid var(--rule);margin-top:1.5rem;padding-top:1.35rem}
+  .pair{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
+  .stages{margin-top:1.1rem;gap:2px}
+  .stages article{background:var(--tint);padding:1.15rem}
+  .stages article+article{background:#f7ede4}
+  .label{display:block;font-size:.74rem;font-weight:750;letter-spacing:.1em;color:var(--green);text-transform:uppercase;margin-bottom:.45em}
+  article+article .label{color:var(--accent)}
+  .note{font-size:.93rem;color:var(--muted);margin-top:.8em}
+  .rounds{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1.3rem;margin-top:1.1rem}
+  .rounds p{border-top:3px solid var(--green);padding:.6em 0 .25em}
+  .rounds p:nth-child(2){border-color:var(--accent)}
+  .rounds b{display:block;margin-bottom:.25rem}
+  ol{list-style:none;counter-reset:q;margin:0;padding:0}
+  li{counter-increment:q;display:flex;align-items:baseline;gap:.85rem;padding:.55rem 0}
+  li:before{content:counter(q,decimal-leading-zero);color:var(--accent);font-variant-numeric:tabular-nums;font-size:.84em;font-weight:750}
+  li+li,tr+tr{border-top:1px solid var(--rule)}
+  table{border-collapse:collapse;width:100%;text-align:left}
+  th,td{vertical-align:top;padding:.6rem 0}
+  th{width:34%;padding-right:.85rem;color:var(--green)}
+  footer{border-top:1px solid var(--rule);margin-top:1.6rem;padding-top:1rem;color:var(--muted);font-size:.86rem;flex-wrap:wrap}
+  @media screen and (max-width:760px){
+    main{margin:0 auto;padding-top:24px}
+    .pair,.rounds{grid-template-columns:1fr}
+    .rounds{gap:.75rem}
+    header{font-size:.68rem}
+    button{white-space:nowrap}
+  }
+  @page{size:A4;margin:12mm}
+  @media print{
+    body{background:white;font-size:9.5pt;line-height:1.27}
+    main{margin:0;max-width:none;padding:0;border-top:none}
+    button{display:none}
+    h1{font-size:24pt;margin-top:.2em}
+    h2{font-size:15pt;margin-bottom:4pt}h3,.lead{font-size:10pt}
+    section,.stages,.rounds,footer{margin-top:8pt}
+    section,footer{padding-top:6pt}
+    section,article,li,tr{break-inside:avoid}
+    .pair,.rounds{gap:12pt}
+    .stages article{padding:0 0 0 8pt;border-left:2pt solid var(--green);background:none!important}
+    .stages article+article{border-color:var(--accent)}
+    .note,footer{font-size:9pt}
+    li,td,th{padding-top:3pt;padding-bottom:3pt}
+    th{width:31%;padding-right:5pt}
+    li{gap:5pt}
+    .rounds p{padding-top:4pt}
+  }
+</style>
+</head>
+<body>
+<main>
+  <header><span>CurryBO &nbsp; / &nbsp; Study design</span><button type="button" onclick="window.print()">Print / Save PDF</button></header>
+  <h1>Human evaluation study</h1>
+  <p class="lead">Can AI agents anticipate where chemists struggle with CurryBO? Does implementing their recommendations make the workflow easier for a new group of chemists?</p>
+
+  <section>
+    <h2>Two independent groups</h2>
+    <p>Recruit approximately 20 chemists. Balance the groups for experimental chemistry, computational chemistry and Bayesian optimization experience. Each participant uses one version of CurryBO.</p>
+    <div class="pair stages">
+      <article>
+        <span class="label">01 &nbsp; Baseline · ≈10 chemists</span>
+        <h3>Original interface</h3>
+        <p>Observe participants using the original site. Code their difficulties and requests independently before comparing them with the frozen agent predictions.</p>
+      </article>
+      <article>
+        <span class="label">02 &nbsp; Intervention · ≈10 chemists</span>
+        <h3>Revised interface</h3>
+        <p>Implement changes selected from the agent recommendations alone. Keep baseline human feedback separate from redesign decisions. Repeat the same task with the second group.</p>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>Campaign task</h2>
+    <p>Give participants the same reaction explanation, starting structures, initial measurements and task instructions as the agents. The goal is to find one chiral phosphoric acid catalyst that gives the highest average enantioselectivity in an N,S-acetal formation reaction.</p>
+    <div class="rounds">
+      <p><b>Rounds 1–3</b>Start with one fixed imine and five thiols. In every round, obtain three recommendations and save their simulated lab results.</p>
+      <p><b>After round 3</b>Only now reveal four additional imines. Ask participants to expand the same campaign and retain their measurements.</p>
+      <p><b>Rounds 4–5</b>Continue with three experiments per round across the expanded scope. Locate the recommended catalyst and explain what the result covers.</p>
+    </div>
+    <p class="note">With consent, observe and record each attempt. Log help and stopping points. Immediately after the attempt, including an early stop, administer Raw NASA-TLX before the interview. Keep agent suggestions hidden throughout.</p>
+  </section>
+
+  <section class="pair">
+    <div>
+      <h2>Post-task interview</h2>
+      <ol>
+        <li>Where did you find it difficult to proceed?</li>
+        <li>Was there anything that behaved differently from what you expected?</li>
+        <li>Which scientific concepts or information would you have liked explained further?</li>
+        <li>What additional information would you need to trust the recommended catalyst?</li>
+        <li>Which features would you like to see added to CurryBO?</li>
+      </ol>
+    </div>
+    <div>
+      <h2>Four outcomes</h2>
+      <table aria-label="Human evaluation metrics">
+        <tbody>
+          <tr><th scope="row">Completion</th><td>Share completing the workflow independently. Record assisted and unfinished attempts separately.</td></tr>
+          <tr><th scope="row">Moments of difficulty</th><td>Count distinct episodes per person. Note the obstacle, stage and recovery.</td></tr>
+          <tr><th scope="row">Workload</th><td>Raw NASA-TLX, the mean of six ratings from 0 to 100. Higher scores indicate greater workload. Score performance from good to poor.</td></tr>
+          <tr><th scope="row">Missing features</th><td>Group requests by theme. Distinguish missing capabilities from features that were hard to find or understand.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Analysis</h2>
+    <p>Compare baseline observations and interview themes with agent predictions, including issues only humans raised. Compare the two groups using completion rates, median difficulty counts, median workload and feature requests. Account for which stages participants reached. Assess workflow completion independently of the numerical optimum. Treat the small-sample results as exploratory.</p>
+  </section>
+  <footer><span>Researcher guide · Keep the scope update hidden until round 3 is complete.</span>
+    <a href="https://www.nasa.gov/wp-content/uploads/2026/03/nasa-tlx-v1-0-searchable-text-and-forms.pdf#page=19">NASA-TLX rating form ↗</a>
+  </footer>
+</main>
+</body>
+</html>

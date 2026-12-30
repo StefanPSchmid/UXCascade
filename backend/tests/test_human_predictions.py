@@ -9,17 +9,21 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from app.agents.human_predictions import (
+  Forecast,
   Ranking,
   Theme,
   groups,
   predict_section,
   sections,
 )
+from app.agents.study_review import Debrief
 from app.domain.entities.experiment import AgentRun
 from app.domain.entities.snapshot import EventSnapshot
 from app.domain.value_objects.action import Action, TabMetadata
 from app.domain.value_objects.persona import Persona
+from app.domain.value_objects.study_issue import StudyIssues
 from app.infrastructure.mistral import FLASH, DirectMistral
+from app.sites.currybo import CurryBO
 from predict_study import predict
 from study import analyze, main
 
@@ -189,6 +193,16 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(result["requests"], [ITEM])
     self.assertEqual(client.structured.await_args.kwargs["screens"], {1: b"image"})
 
+  def test_no_fixed_count_limit_on_suggestions_or_rankings(self):
+    for model, field in (
+      (Forecast, "items"),
+      (Debrief, "items"),
+      (StudyIssues, "issues"),
+      (Ranking, "themes"),
+    ):
+      with self.subTest(model=model.__name__):
+        self.assertNotIn("maxItems", model.model_json_schema()["properties"][field])
+
   def test_ranking_preserves_more_than_eight_distinct_themes(self):
     candidates = {i: {"id": i} for i in range(1, 11)}
     ranking = Ranking(
@@ -200,6 +214,50 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
       [g["example"]["id"] for g in groups(ranking, candidates)], list(candidates)
     )
     self.assertNotIn("maxItems", Ranking.model_json_schema()["properties"]["themes"])
+
+  def test_ranking_can_omit_minor_requests_without_marking_them_as_duplicates(self):
+    candidates = {1: {"id": 1}, 2: {"id": 2}}
+    ranking = Ranking(
+      themes=[Theme(representative=2, duplicates=[], reason="Avoid a transfer error")]
+    )
+    kept = groups(ranking, candidates)
+    self.assertEqual([g["example"]["id"] for g in kept], [2])
+    self.assertEqual(kept[0]["matches"], [])
+    self.assertEqual(groups(Ranking(themes=[]), candidates), [])
+
+  async def test_currybo_reviewers_can_keep_more_than_five_predictions(self):
+    screen = self.root / "one.png"
+    screen.write_bytes(b"screen")
+    items = [dict(ITEM, prediction=f"Check decision {n}") for n in range(7)]
+    responses = [
+      dict(screens=[dict(step=1, decision="inspect")]),
+      dict(items=items),
+      dict(items=items),
+    ]
+    client = SimpleNamespace(
+      model=FLASH, structured=AsyncMock(side_effect=[json.dumps(r) for r in responses])
+    )
+    result = await predict_section(
+      client,
+      self.root,
+      "chemist",
+      "task",
+      [dict(step=1, eligible=True)],
+      {1: screen},
+      site=CurryBO,
+    )
+    self.assertEqual(result["difficulties"], items)
+    self.assertEqual(result["requests"], items)
+    for call in client.structured.await_args_list[1:]:
+      _, system, _, schema = call.args
+      self.assertNotIn("maxItems", schema["properties"]["items"])
+      self.assertIn("background knowledge", system)
+      self.assertIn("trust a recommendation", system)
+      self.assertIn("outside this software", system)
+      self.assertNotIn("up to five", system)
+      self.assertEqual(
+        schema["$defs"]["Prediction"]["properties"]["steps"]["maxItems"], 3
+      )
 
   def test_reject_foreign_or_duplicated_ranking_ids(self):
     item = Theme(representative=1, duplicates=[], reason="test")
@@ -254,3 +312,7 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
       for call in post.await_args_list:
         self.assertNotIn("Chemical representation", str(call.args[0]))
         self.assertNotIn("CurryBO", str(call.args[0]))
+        schema = call.args[0]["response_format"]["json_schema"]
+        if schema["name"] in ("DifficultyReviewer", "RequestReviewer"):
+          self.assertNotIn("maxItems", schema["schema"]["properties"]["items"])
+          self.assertNotIn("up to five", str(call.args[0]))

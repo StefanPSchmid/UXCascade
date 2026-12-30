@@ -49,7 +49,7 @@ class Prediction(Record):
 
 
 class Forecast(Record):
-  items: list[Prediction] = Field(max_length=5)
+  items: list[Prediction]
 
 
 class Theme(Record):

@@ -189,6 +189,15 @@ by likely human relevance and consequence. The ranking calls see
 the candidates and evidence descriptions, not the screenshots. Check the
 source images before accepting claims. A sample can miss important views.
 
+Both CurryBO reviewers consider assumed scientific knowledge, information
+needed to act on a recommendation and work the researcher would otherwise
+do outside the application. They can return any number of distinct,
+supported predictions within the response token budget. There are no
+per-category quotas. The ranking roles can only select from those predictions.
+Neither website adapter nor the legacy study review sets a fixed count limit
+on suggestions. The final ranking keeps only themes with a concrete consequence
+for the researcher's work. The audit preserves the full reviewer output.
+
 An incomplete recording, observer gap or unreviewed phase excludes that
 record from ranking. The audit retains the reason, raw predictions, rejected
 citations and image references. `predictions/<run-id>/` contains hashed

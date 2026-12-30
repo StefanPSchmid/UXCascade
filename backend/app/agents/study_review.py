@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from app.agents.base import BaseAgent
 from app.core.config import settings
@@ -39,7 +39,7 @@ class Feedback(BaseModel):
 class Debrief(BaseModel):
   model_config = ConfigDict(extra="forbid")
   account: str
-  items: list[Feedback] = Field(max_length=5)
+  items: list[Feedback]
 
 
 def require_local_reviewer() -> str:

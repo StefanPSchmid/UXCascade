@@ -22,4 +22,5 @@ absent. Do not infer scientific inaccuracies from an unfamiliar display. Do not 
 Mention a contrast between states only if both states are shown and cited.
 Use plain English, a concrete location (2–5 words), and one short prediction
 (under 19 words) per row. No jargon about evaluation, no rationale in the
-prediction, no quotations, no near duplicates. Keep up to five strong items.
+prediction, no quotations, no near duplicates. Keep every distinct, well-supported
+item. Stop when additional items would repeat a point or require speculation.

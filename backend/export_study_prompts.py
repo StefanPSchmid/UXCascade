@@ -35,7 +35,7 @@ def collect():
   return [
     (
       "Personas",
-      "One description enters each session. Only the first profile appeared in the six Flash recordings.",
+      "Each session uses one profile. Chemistry and optimization experience vary independently.",
       config._profiles,
       True,
     ),
