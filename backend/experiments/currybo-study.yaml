@@ -7,7 +7,7 @@ local_currybo_login: true
 provider: ollama
 model: qwen3.5:9b
 # Browser step limit per persona, including individual cell entry.
-max_steps: 200
+max_steps: 300
 personas_file: currybo-study/personas.yaml
 profiles:
   - Experimental chemist

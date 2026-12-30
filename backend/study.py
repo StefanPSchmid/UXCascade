@@ -43,7 +43,7 @@ def parse_args(argv: list[str] | None):
     "--repetitions", type=int, default=1, help="Runs per persona (default 1)"
   )
   run.add_argument(
-    "--steps", type=int, help="Shorten the browser budget per run (default 200)"
+    "--steps", type=int, help="Shorten the browser budget per run (default 300)"
   )
   run.add_argument(
     "--local",

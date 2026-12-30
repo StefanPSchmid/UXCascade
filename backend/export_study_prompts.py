@@ -90,7 +90,7 @@ button{color:#fff;background:#075c50;border:none;padding:.6em 1em;border-radius:
 def export(folder: Path):
   sections = collect()
   title = "CurryBO personas and prompts"
-  intro = "Four profiles · Five rounds of three · 200 browser steps. The task card and pilot tools are optional. The default task omits both. The scope update stays hidden until release."
+  intro = "Four profiles · Five rounds of three · 300 browser steps. The task card and pilot tools are optional. The default task omits both. The scope update stays hidden until release."
   page = [
     f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><style>{STYLE}</style><main><header>UXCASCADE &nbsp; / &nbsp; PROMPT REVIEW</header><h1>{title}</h1><p>{intro}</p>'
   ]

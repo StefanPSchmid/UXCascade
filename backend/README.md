@@ -72,7 +72,7 @@ databases, local test login, and the webapp's Python and Node dependencies.
 
 | Command | Scope |
 |---|---|
-| `./study run` | One experimental chemist, one repetition, up to 200 browser steps, then Flash review |
+| `./study run` | One experimental chemist, one repetition, up to 300 browser steps, then Flash review |
 | `./study run --steps 20 --browser-only` | Same task, up to 20 steps, postpone review |
 | `./study run --local --steps 20` | Local Qwen for both browsing and review, no paid API |
 | `./study run --persona "Computational chemist"` | One of the [configured profiles](experiments/currybo-study.yaml) |
@@ -285,7 +285,7 @@ target field. All four modes allow reading the named files and typing.
 Manual entry records the text the model chose for each field. It does not
 simulate human keystroke errors. Check recorded values against the source
 and saved site state before interpreting transcription errors. The CurryBO
-study limits each persona to 200 browser steps per run.
+study limits each persona to 300 browser steps per run.
 
 Use trusted YAML. `initial_files` is an explicit list of relative paths to
 UTF-8 TSV, CSV or text files with unique filenames. The agent receives only

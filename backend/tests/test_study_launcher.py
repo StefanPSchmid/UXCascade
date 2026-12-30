@@ -26,7 +26,7 @@ class LauncherTests(unittest.TestCase):
           provider="ollama",
           model="test",
           goals=["goal"],
-          max_steps=200,
+          max_steps=300,
           profiles=["Experimental chemist", "BO expert"],
           personas_file="personas.yaml",
         )
@@ -51,7 +51,7 @@ class LauncherTests(unittest.TestCase):
     self.assertEqual(study.main(["run", "--dry-run"]), 0)
     for opt, value in (
       ("--steps", "0"),
-      ("--steps", "201"),
+      ("--steps", "301"),
       ("--persona", "unknown"),
       ("--repetitions", "0"),
     ):
@@ -83,7 +83,7 @@ class LauncherTests(unittest.TestCase):
       self.execute.return_value = status
       self.assertEqual(study.main(["run"]), status)
       cfg, exp, output = self.execute.await_args.args
-      self.assertEqual((cfg.run_count, cfg.repetitions, cfg.max_steps), (1, 1, 200))
+      self.assertEqual((cfg.run_count, cfg.repetitions, cfg.max_steps), (1, 1, 300))
       self.assertEqual(list(cfg._profiles), ["Experimental chemist"])
       self.assertEqual((cfg.provider, cfg.model), ("compatible", "mistral-5-flash"))
       self.assertEqual(output.name, exp.id)
