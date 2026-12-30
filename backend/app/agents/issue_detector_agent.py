@@ -182,8 +182,14 @@ verified_at_step and campaign_saved come from the observer. Respect these facts
 even if the agent's reported goal contradicts them. Be alert to an agent trying
 a completed task again. That is a feedback hypothesis to investigate, never
 automatic proof of failure. Cite only steps from the affected stage.
-Saved batches record the process only. Do not grade chemical answers, objective
-values or numerical agreement. Workflow review flags suggest what to inspect.
+Only the observer establishes verified rounds. Executing the optimizer, looking up
+a reaction or filling a cell alone never verifies a round. The observer checks transfer
+of measurements. Never grade the chemical result. A mismatch alone is not a UI issue.
+For possible_interface, cite a visible cue or interaction that could also mislead a
+chemist and explain how. Separate a scientific knowledge gap from unclear presentation.
+Separate a requested feature from an existing feature that was difficult to find.
+Use agent_or_tool for copying errors, invented controls or routes, context loss,
+and study restrictions. Use unclear when the evidence cannot distinguish causes.
 A flag alone cannot establish confusion. A panel in view does not prove comprehension.
 Report distinct episodes, each involving one concrete goal at one stage. Cite exact
 steps from this window. A successful action alone is not evidence. Return an empty

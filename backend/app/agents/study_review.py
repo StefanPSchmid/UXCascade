@@ -77,6 +77,12 @@ def compact_event(event: EventSnapshot) -> dict:
   """Bound per-event context. Study files and long structures stay out of review prompts."""
   action = event.action
   result = event.action_result
+  if action.type in ("read_clipboard", "read_notes") and result and not event.errors:
+    result = (
+      result
+      if result in {"Empty clipboard", "No notes"}
+      else "Text delivered to the agent"
+    )
   if action.type == "read_material" and not event.errors:
     if result:
       label = re.search(
@@ -92,7 +98,9 @@ def compact_event(event: EventSnapshot) -> dict:
     "page": urlsplit(event.tab_metadata.url).path,
     "action": action.type,
     "target": action.selector,
-    "value": (action.value or "")[:180],
+    "value": "[personal note]"
+    if action.type == "write_note"
+    else (action.value or "")[:180],
     "result": result[:200],
     "errors": [e[:150] for e in event.errors[:2]],
   }
@@ -101,6 +109,36 @@ def compact_event(event: EventSnapshot) -> dict:
 def review_windows(events: list[EventSnapshot], size: int = 12):
   for i in range(0, len(events), size):
     yield events[i : i + size]
+
+
+def observer_summary(progress: dict, step: int) -> dict:
+  """A reviewer can see only the observer state available by this point."""
+  latest = next(
+    (
+      o["evidence"]
+      for o in reversed(progress.get("observations", []))
+      if o["step"] <= step
+    ),
+    {},
+  )
+  counts = {
+    "through_step": step,
+    "verified_rounds": sum(
+      b["verified_step"] <= step for b in progress.get("batches", [])
+    ),
+    "observation_missing": step in progress.get("observer_gaps", []),
+  }
+  if latest.get("proposal_counts"):
+    counts["proposal_counts_by_child"] = latest["proposal_counts"]
+  if latest.get("initial_options"):
+    counts["initial_options"] = latest["initial_options"]
+  if progress.get("workflow_version", 1) >= 3:
+    counts.update(
+      pending_matched=latest.get("matched", 0),
+      pending_saved=latest.get("saved", 0),
+      transfer_checks=latest.get("transfers", []),
+    )
+  return counts
 
 
 class DebriefAgent(BaseAgent):
@@ -113,6 +151,7 @@ class DebriefAgent(BaseAgent):
     release_step: int | None,
     update: str,
     context: dict | None = None,
+    progress: dict | None = None,
   ) -> dict:
     windows = []
     chunks = (
@@ -132,6 +171,8 @@ class DebriefAgent(BaseAgent):
           for s in events
         ],
       }
+      if progress:
+        request["observer"] = observer_summary(progress, events[-1].step)
       # Ground citations in this exact window. Reject guessed steps independently
       # of the model's structured-output implementation.
       schema = Debrief.model_json_schema()

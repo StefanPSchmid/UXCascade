@@ -1,4 +1,4 @@
-"""Local post-task assessment. The browser never receives analyst instructions."""
+"""Post-task assessment. The browser never receives analyst instructions."""
 
 import argparse
 import asyncio
@@ -13,6 +13,7 @@ from app.agents.study_review import (
   review_prompt,
 )
 from app.core.config import settings
+from app.infrastructure.mistral import FLASH, FLASH_TEMPERATURE, DirectMistral
 from app.infrastructure.study_materials import digest
 from run_experiment import OUTPUT, ollama_digest, revision, write_json
 
@@ -23,16 +24,33 @@ async def review(
   detect_issues: bool = False,
   archive: bool = False,
   retry_tags: bool = False,
+  retry_issues: bool = False,
 ) -> None:
-  model = require_local_reviewer()
   manifest = json.loads((directory / "manifest.json").read_text())
   if directory.name != manifest["experiment_id"] or not manifest.get("runs"):
     raise ValueError("Choose a finished study experiment with run records")
   brief = review_prompt(directory, manifest)
-  reviewer = DebriefAgent()
-  model_digest = await ollama_digest(model)
-  if not model_digest:
-    raise ValueError("Install the configured local review model first")
+  client = None
+  if manifest.get("study_reviewer") == FLASH:
+    if (
+      manifest.get("workflow_version") not in (3, 4)
+      or manifest["config"]["provider"] != "compatible"
+      or manifest["config"]["model"] != FLASH
+    ):
+      raise ValueError("Unexpected Flash review configuration")
+    client = DirectMistral.reviewer(directory)
+    model, model_digest = FLASH, None
+    print(
+      "Paid Mistral 5 Flash review of recorded text. Debrief, tags and issues use the same model.",
+      flush=True,
+    )
+  else:
+    model = require_local_reviewer()
+    model_digest = await ollama_digest(model)
+    if not model_digest:
+      raise ValueError("Install the configured local review model first")
+    print(f"Local review with {model}.", flush=True)
+  reviewer = DebriefAgent(study_client=client)
   for summary in manifest["runs"]:
     run_id = str(UUID(summary["id"]))
     run = load_record(directory, run_id)
@@ -42,12 +60,14 @@ async def review(
     metadata = {
       "reviewer": model,
       "digest": model_digest,
-      "temperature": 0,
-      "num_ctx": settings.OLLAMA_NUM_CTX,
+      "temperature": FLASH_TEMPERATURE if client else 0,
+      "num_ctx": None if client else settings.OLLAMA_NUM_CTX,
       "prompt_sha256": digest(brief),
       "progress_sha256": digest(json.dumps(progress, sort_keys=True)),
       "trace_sha256": digest((directory / f"{run_id}.json").read_text()),
     }
+    if client:
+      metadata["provider"] = "mistral"
     if output.exists():
       if json.loads(output.read_text())["metadata"] != metadata:
         raise ValueError("Stored review inputs differ. Preserve the existing review.")
@@ -60,6 +80,7 @@ async def review(
         progress.get("release_step"),
         manifest.get("after_round_3", {}).get("brief", ""),
         progress.get("browser_context"),
+        progress,
       )
       write_json(output, report | {"metadata": metadata, "source": revision()})
       print("Saved", output, flush=True)
@@ -102,14 +123,26 @@ async def review(
           previous = directory / f"{run_id}.findings.initial.json"
           if not previous.exists():
             write_json(previous, result)
-          await retry_missing_tags(run, result)
+          await retry_missing_tags(run, result, study_client=client)
           result["detector_sha256"] = detector_hash
           write_json(directory / "review_inputs" / "retag-prompts.json", instructions)
           write_json(findings, result)
         if result["metadata"] != metadata or result["detector_sha256"] != detector_hash:
           raise ValueError("Stored analysis differs. Preserve the existing review.")
+        if retry_issues and any(g["stage"] == "issues" for g in result["review_gaps"]):
+          if (directory / "recommendations.json").exists():
+            raise ValueError(
+              "Archive the current shortlist and adjudication files before retrying issue review"
+            )
+          previous = directory / f"{run_id}.findings.before-retry.json"
+          if not previous.exists():
+            write_json(previous, result)
+          result = await detect(
+            run, progress, report, study_client=client, retry_from=result
+          )
+          write_json(findings, result)
       else:
-        result = await detect(run, progress, report)
+        result = await detect(run, progress, report, study_client=client)
         result.update(
           profile=profile,
           source=revision(),
@@ -137,11 +170,17 @@ def main():
   parser.add_argument(
     "--retry-tags", action="store_true", help="Retry failed intent tagging windows only"
   )
+  parser.add_argument(
+    "--retry-issues",
+    action="store_true",
+    help="Retry issue windows that returned no usable response",
+  )
   args = parser.parse_args()
   asyncio.run(
     review(
       OUTPUT / str(args.experiment),
-      detect_issues=args.detect or args.archive or args.retry_tags,
+      detect_issues=args.detect or args.archive or args.retry_tags or args.retry_issues,
+      retry_issues=args.retry_issues,
       retry_tags=args.retry_tags,
       archive=args.archive,
     )

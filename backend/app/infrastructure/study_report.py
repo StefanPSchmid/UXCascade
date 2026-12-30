@@ -67,6 +67,20 @@ def archive_image(url: str, base: Path) -> Path | None:
     client.close()
 
 
+def transfer_summary(timeline: dict) -> str:
+  pending = timeline.get("pending_transfers", [])
+  message = f"Optimizer executions observed · {timeline.get('executions', 0)}. Each verified round requires all three lab results saved against the proposed reactions."
+  if skipped := timeline.get("skipped_executions"):
+    message += f" Excluded {len(skipped)} off-size execution(s) before recovery. Inspect departures from the planned sequence."
+  if pending:
+    matched = sum(item["status"] == "matched" for item in pending)
+    statuses = ", ".join(
+      f"{item['proposal']} {item['status'].replace('_', ' ')}" for item in pending
+    )
+    message += f" Pending round · {matched}/3 matched ({statuses})."
+  return message
+
+
 def render_run(
   directory: Path, run: AgentRun, profile: str, report: dict, archive: bool
 ) -> Path:
@@ -92,7 +106,7 @@ def render_run(
     "",
     f"Browser success flag **{run.success}** · Verified batches **{timeline['verified_rounds']}** of 5.",
     "",
-    "Check whether the user found the results and explained what they thought the display meant. Do not score the optimum or numerical accuracy. Unreached stages carry no evidence of ease or difficulty.",
+    "Check whether the user found the results and explained what they thought the display meant. Check measurement transfers separately from the ungraded optimum. Unreached stages carry no evidence of ease or difficulty.",
     "",
     "## Milestones",
     "",
@@ -104,9 +118,11 @@ def render_run(
       "**Discrepancy** — The browser returned success without five verified batches. Inspect the final response before coding the outcome.",
       "",
     ]
-  if timeline.get("workflow_version") == 2:
+  if timeline.get("workflow_version", 1) >= 2:
     lines[5:5] = [
-      "Counts reflect saved workflow steps. A panel in view does not prove understanding.",
+      transfer_summary(timeline)
+      if timeline.get("workflow_version", 1) >= 3
+      else "Counts reflect saved workflow steps. A panel in view does not prove understanding.",
       f"Results panel in view after steps {timeline['results_visible_steps'] or '—'}.",
       f"Checks for the reviewer · {cell(', '.join(timeline['review_flags']) or 'none')}",
       "",
@@ -188,7 +204,13 @@ def render_run(
 
 
 def portable_report(
-  directory: Path, run: AgentRun, profile: str, report: dict, links: dict
+  directory: Path,
+  run: AgentRun,
+  profile: str,
+  report: dict,
+  links: dict,
+  *,
+  forecast_dir: Path | None = None,
 ) -> None:
   import base64
   import json
@@ -209,7 +231,11 @@ def portable_report(
     target = progress.get("browser_context", {}).get(str(s.step), {})
     path = directory / links[s.step] if s.step in links else None
     image = ""
-    if path:
+    if path and forecast_dir:
+      import os
+
+      image = os.path.relpath(path, forecast_dir)
+    elif path:
       mime = "image/png" if path.suffix == ".png" else "image/jpeg"
       image = "data:" + mime + ";base64," + base64.b64encode(path.read_bytes()).decode()
     flag = next(
@@ -245,25 +271,33 @@ def portable_report(
         result=" ".join([event["result"], *event["errors"]]).strip()
         or "No text result recorded",
         flag=f"Check instrumentation · {flag}" if flag else "",
-        note=("Model hypothesis · " + " ".join(notes))
+        note=(
+          ("Prediction · " if forecast_dir else "Model hypothesis · ") + " ".join(notes)
+        )
         if notes
         else "No cited issue at this step.",
       )
     )
   release = progress.get("release_step")
-  suggestions = [
-    f"Steps {i['steps']} · {i['source']}\n{i['hypothesis']}\n{i['suggestion']}\n{i['expected_effect']}"
-    for i in report["issues"]
-  ]
+  suggestions = (
+    report["predictions"].copy()
+    if forecast_dir
+    else [
+      f"Steps {i['steps']} · {i['source']}\n{i['hypothesis']}\n{i['suggestion']}\n{i['expected_effect']}"
+      for i in report["issues"]
+    ]
+  )
   suggestions += [
     f"Retrospective · step {i['step']} · {i['source']}\n{i['observation']}\n{i['suggestion']}"
     for i in report["retrospective_feedback"]
   ]
-  if progress.get("workflow_version") == 2:
+  if progress.get("workflow_version", 1) >= 2:
     suggestions.insert(
       0,
-      f"Process only · Results panel in view after steps {progress.get('results_visible_steps') or '—'}. Review flags · {', '.join(progress.get('review_flags', [])) or 'none'}. Check interpretation separately. No numerical scoring.",
+      f"Process only · Results panel in view after steps {progress.get('results_visible_steps') or '—'}. Review flags · {', '.join(progress.get('review_flags', [])) or 'none'}. Check interpretation separately. The optimum is ungraded.",
     )
+  if progress.get("workflow_version", 1) >= 3:
+    suggestions.insert(0, transfer_summary(report["timeline"]))
   data = dict(
     events=events,
     identity=f"{manifest.get('config', {}).get('model', '')} · {profile} · {run.id} · Local record, no network requests",
@@ -277,11 +311,19 @@ def portable_report(
     + "\n\n"
     + manifest.get("after_round_3", {}).get("brief", "")
     + "\n\nRetrospective only\n"
-    + (questions.read_text() if questions.exists() else ""),
+    + (
+      report["review_questions"]
+      if forecast_dir
+      else questions.read_text()
+      if questions.exists()
+      else ""
+    ),
     findings="\n\n".join(suggestions) or "No suggestions with eligible evidence.",
   )
   template = Path(__file__).with_name("templates") / "study_review.html"
   output = template.read_text().replace(
     "__RECORD__", json.dumps(data, ensure_ascii=True).replace("<", "\\u003c")
   )
-  (directory / f"{run.id}.review.html").write_text(output, encoding="utf-8")
+  ((forecast_dir or directory) / f"{run.id}.review.html").write_text(
+    output, encoding="utf-8"
+  )

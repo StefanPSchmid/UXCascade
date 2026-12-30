@@ -10,6 +10,7 @@ from app.agents.study_review import (
   DebriefAgent,
   compact_event,
   load_record,
+  observer_summary,
   require_local_reviewer,
   review_prompt,
 )
@@ -48,6 +49,104 @@ def recorded(events):
 
 
 class ReviewTests(unittest.IsolatedAsyncioTestCase):
+  async def test_flash_pipeline_and_reuse(self):
+    from uuid import uuid4
+
+    from app.infrastructure.mistral import FLASH, MISTRAL_URL, DirectMistral
+    from app.infrastructure.study_materials import digest
+    from review_study import review
+
+    with TemporaryDirectory() as tmp:
+      directory = Path(tmp) / str(uuid4())
+      (directory / "review_inputs").mkdir(parents=True)
+      (directory / "review_inputs" / "debrief.md").write_text("Review")
+      run = recorded([event(1)])
+      rid = str(uuid4())
+      run = run.model_copy(
+        update={
+          "id": rid,
+          "experiment_id": directory.name,
+          "event_snapshots": [event(1).model_copy(update={"agent_run_id": rid})],
+        }
+      )
+      (directory / f"{run.id}.json").write_text(run.model_dump_json())
+      (directory / f"{run.id}.progress.json").write_text(
+        json.dumps({"workflow_version": 3, "verified_rounds": 0})
+      )
+      manifest = {
+        "workflow_version": 3,
+        "study_reviewer": FLASH,
+        "config": {"provider": "compatible", "model": FLASH},
+        "debrief_sha256": digest("Review"),
+        "experiment_id": directory.name,
+        "runs": [{"id": run.id}],
+      }
+      (directory / "manifest.json").write_text(json.dumps(manifest))
+
+      def answer(payload):
+        self.assertEqual(payload["model"], FLASH)
+        self.assertEqual(payload["temperature"], 1.0)
+        schema = payload["response_format"]["json_schema"]
+        self.assertTrue(schema["strict"])
+        role = schema["name"]
+        if role == "DebriefAgent":
+          self.assertEqual(
+            json.loads(payload["messages"][1]["content"])["observer"][
+              "verified_rounds"
+            ],
+            0,
+          )
+        out = {
+          "DebriefAgent": {"account": "Partial", "items": []},
+          "TaggingAgent": {"step_1": ["search"]},
+          "IssueDetectorAgent": {"issues": []},
+        }[role]
+        return {
+          "choices": [
+            {
+              "message": {
+                "content": [
+                  {"type": "thinking", "text": "ignore"},
+                  {"type": "text", "text": json.dumps(out)},
+                ]
+              }
+            }
+          ]
+        }
+
+      with (
+        patch.multiple(
+          settings, COMPATIBLE_API_KEY="test", COMPATIBLE_BASE_URL=MISTRAL_URL
+        ),
+        patch.object(DirectMistral, "_post", AsyncMock(side_effect=answer)) as call,
+        patch("review_study.ollama_digest", side_effect=AssertionError),
+      ):
+        await review(directory, detect_issues=True)
+        await review(directory, detect_issues=True)
+        self.assertEqual(call.await_count, 3)
+        result = json.loads((directory / f"{run.id}.findings.json").read_text())
+        self.assertEqual(result["metadata"]["reviewer"], FLASH)
+        self.assertIsNone(result["metadata"]["digest"])
+        self.assertEqual(result["review_gaps"], [])
+        self.assertEqual(result["intent_tags"][0]["tags"], ["search"])
+        with patch.object(settings, "COMPATIBLE_BASE_URL", "https://other.invalid"):
+          with self.assertRaises(ValueError):
+            await review(directory, detect_issues=True)
+        self.assertEqual(call.await_count, 3)
+
+  def test_observer_hides_future_counts(self):
+    progress = {
+      "workflow_version": 3,
+      "batches": [{"verified_step": 5}],
+      "observations": [
+        {"step": 3, "evidence": {"matched": 1}},
+        {"step": 5, "evidence": {"matched": 0}},
+      ],
+    }
+    self.assertEqual(observer_summary(progress, 4)["verified_rounds"], 0)
+    self.assertEqual(observer_summary(progress, 4)["pending_matched"], 1)
+    self.assertEqual(observer_summary(progress, 5)["verified_rounds"], 1)
+
   def test_profile_selection_and_debrief_isolation(self):
     with TemporaryDirectory() as tmp:
       folder = Path(tmp)

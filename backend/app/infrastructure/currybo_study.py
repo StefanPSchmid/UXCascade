@@ -93,7 +93,7 @@ def saved_run(row) -> SavedRun:
 
     options = table("options")
     data = table("measurements")
-    if data.keys() != roles.keys():
+    if data and data.keys() != roles.keys():
       return invalid
     measurements = [
       dict(zip(data, values)) for values in zip(*data.values(), strict=True)
@@ -182,6 +182,8 @@ class Study:
   start_url: str = LOCAL_HOME
   history_items: int | None = None
   settle_seconds: float = 1.0
+  pilot_tools: bool = False
+  wait_for_idle: bool = False
 
 
 class StudySession:
@@ -194,11 +196,14 @@ class StudySession:
     self.progress = CampaignProgress(
       study.lab.materials(release=False), study.lab.materials(release=True)["Imine"]
     )
+    self.initial_options: dict | None = None
+    self.copies: dict[str, str] = {}
     self.results_steps: list[int] = []
     self.results_campaigns: dict[int, int] = {}
     self.observer_gaps: list[int] = []
     self.email = ""
     self.completion_steps: list[int] = []
+    self.last_step = 0
     self.release_step: int | None = None
     self.first_campaign_step: int | None = None
     self.first_created_step: int | None = None
@@ -237,22 +242,49 @@ class StudySession:
         return number
     return None
 
+  async def collect_copy(self, session: BrowserSession, step: int) -> str:
+    """A literal paste buffer. Never inspect page elements, proposals or lab data."""
+    if not self.study.pilot_tools:
+      return ""
+    try:
+      page = await session.get_current_page()
+      if not page:
+        return ""
+      value = await page.evaluate(
+        """(origin) => location.origin === origin && window.__uxTakeCopy
+            ? window.__uxTakeCopy() : ''""",
+        f"http://{urlsplit(self.study.start_url).netloc}",
+      )
+    except (RuntimeError, OSError, TimeoutError):
+      return ""
+    if not value or len(value) > 2048 or "\n" in value or "\t" in value:
+      return ""
+    ref = f"@clip{step}"
+    self.copies[ref] = value
+    return f"Clipboard history {ref} = {value}"
+
   def register(self, tools: Tools) -> None:
     @tools.action(
       "Return ΔΔG‡ for a reaction specified by catalyst, imine and thiol SMILES.",
       param_model=Reaction,
     )
     async def measure_reaction(params: Reaction):
+      reaction = {
+        "Catalyst": params.catalyst,
+        "Imine": params.imine,
+        "Thiol": params.thiol,
+      }
+      if self.study.pilot_tools:
+        reaction = {
+          role: self.copies.get(text.strip(), text) for role, text in reaction.items()
+        }
+      lab = self.study.lab
       try:
-        value = self.study.lab.lookup(
-          {
-            "Catalyst": params.catalyst,
-            "Imine": params.imine,
-            "Thiol": params.thiol,
-          }
-        )
+        value = lab.lookup(reaction)
       except ValueError:
         return "Unknown reaction"
+      canonical = dict(zip(lab.fields, lab.key(reaction, expanded=True)))
+      self.progress.record_lab(canonical, value, self.last_step + 1)
       return str(value)
 
   async def _observe(self, session: BrowserSession, step: int) -> int | None:
@@ -264,7 +296,8 @@ class StudySession:
         self.first_created_step = self.first_created_step or step
         if self.first_campaign_step is None and await campaign_visible(session):
           self.first_campaign_step = step
-      current.observe(campaign, runs)
+      self.initial_options = current.initial_options_evidence(runs)
+      current.observe(campaign, runs, step)
       if (
         runs
         and any(r.parent_id for r in runs)
@@ -296,6 +329,8 @@ class StudySession:
 
   async def refresh(self, session: BrowserSession, step: int) -> str | None:
     """Observe after each action. A missing observation must not interrupt the actor."""
+    self.last_step = step
+    self.initial_options = None
     current = self.progress
     try:
       campaign = await self._observe(session, step)
@@ -319,12 +354,16 @@ class StudySession:
     pending = current.pending
     evidence = {
       "campaign_id": campaign,
+      "initial_options": self.initial_options,
       "status": current.status,
       "verified_rounds": current.rounds,
       "pending_child": pending.child if pending else None,
       "executions": len(current.executions),
+      "proposal_counts": {str(k): v for k, v in current.execution_sizes.items()},
       "review_flags": sorted(current.flags),
       "saved": pending.saved if pending else 0,
+      "matched": pending.matched if pending else 0,
+      "transfers": pending.checks if pending else [],
     }
     if not self.observations or self.observations[-1]["evidence"] != evidence:
       self.observations.append({"step": step, "evidence": evidence})
@@ -346,13 +385,15 @@ class StudySession:
           "child": b.child,
           "baseline_rows": b.baseline,
           "added_rows": b.saved,
+          "transfers": b.checks,
           "verified_step": s,
         }
         for b, s in zip(current.completed, self.completion_steps, strict=True)
       ],
       "release_step": self.release_step,
       "expanded": current.expanded,
-      "workflow_version": 2,
+      "workflow_version": 4,
+      "skipped_executions": {str(k): v for k, v in current.skipped.items()},
       "workflow_steps_observed": bool(
         current.rounds == 5
         and current.expanded
@@ -363,6 +404,7 @@ class StudySession:
       "observer_gaps": self.observer_gaps,
       "review_flags": sorted(current.flags),
       "execution_children": sorted(current.executions),
+      "proposal_counts": {str(k): v for k, v in current.execution_sizes.items()},
       "interpretation_requires_review": True,
       "observations": self.observations,
       "browser_context": self.context,

@@ -160,7 +160,11 @@ def propose(directory: Path) -> dict:
     if metadata["progress_sha256"] != digest(json.dumps(progress, sort_keys=True)):
       raise ValueError("Progress changed after review")
     signatures.add(
-      (metadata["digest"], metadata["prompt_sha256"], record["detector_sha256"])
+      (
+        metadata["digest"] or metadata["reviewer"],
+        metadata["prompt_sha256"],
+        record["detector_sha256"],
+      )
     )
     records.append(record)
   if len(signatures) != 1:

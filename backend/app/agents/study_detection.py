@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from app.agents.issue_detector_agent import IssueDetectorAgent
-from app.agents.study_review import compact_event, review_windows
+from app.agents.study_review import compact_event, observer_summary, review_windows
 from app.agents.tagging_agent import TaggingAgent
 from app.domain.entities.experiment import AgentRun
 from app.domain.entities.snapshot import EventSnapshot
@@ -33,7 +33,15 @@ def assess(
     return None
   stage = stages.pop()
   technical = any(technical_flag(s) for s in steps) or all(
-    s.action.type in ("read_material", "copy_material", "measure_reaction")
+    s.action.type
+    in (
+      "read_material",
+      "copy_material",
+      "measure_reaction",
+      "write_note",
+      "read_notes",
+      "read_clipboard",
+    )
     for s in steps
   )
   signal = item.signal
@@ -78,9 +86,9 @@ def assess(
   }
 
 
-async def retry_missing_tags(run: AgentRun, result: dict) -> None:
+async def retry_missing_tags(run: AgentRun, result: dict, *, study_client=None) -> None:
   """Repair unaligned tag windows without re-generating or selecting issues."""
-  tagger = TaggingAgent()
+  tagger = TaggingAgent(study_client=study_client)
   invalid = {g["first_step"] for g in result["review_gaps"] if g["stage"] == "tags"}
   if not invalid:
     return
@@ -94,7 +102,14 @@ async def retry_missing_tags(run: AgentRun, result: dict) -> None:
   result["retagged_windows"] = sorted(invalid)
 
 
-async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
+async def detect(
+  run: AgentRun,
+  progress: dict,
+  debrief: dict,
+  *,
+  study_client=None,
+  retry_from: dict | None = None,
+) -> dict:
   timeline = milestones(run, progress)
   technical = []
   annotations = []
@@ -103,19 +118,42 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
     {"stage": "observer", "first_step": step, "error": "observation_missing"}
     for step in progress.get("observer_gaps", [])
   ]
-  tagger = TaggingAgent()
-  detector = IssueDetectorAgent()
+  retry_windows = set()
+  if retry_from is not None:
+    # Preserve all previous calls except issue windows with no usable response.
+    if retry_from["run_id"] != run.id or retry_from["timeline"] != timeline:
+      raise ValueError("Cannot retry a different recording")
+    retry_windows = {
+      g["first_step"]
+      for g in retry_from["review_gaps"]
+      if g["stage"] == "issues" and g["error"] != "invalid_or_cross_stage_citation"
+    }
+    if not retry_windows:
+      return retry_from
+    proposals = list(retry_from["issues"])
+    problems.extend(
+      g
+      for g in retry_from["review_gaps"]
+      if g["stage"] == "tags"
+      or (g["stage"] == "issues" and g["first_step"] not in retry_windows)
+    )
+    prior_tags = {entry["step"]: entry["tags"] for entry in retry_from["intent_tags"]}
+  tagger = TaggingAgent(study_client=study_client)
+  detector = IssueDetectorAgent(study_client=study_client)
   last_preview = None
   for events in review_windows(run.event_snapshots):
     # Use the original tagger to characterize intent. Do not feed inferred tags or
     # debrief conclusions to the independent issue detector.
-    tags = [[] for _ in events]
-    try:
-      tags = await tagger.run([s.reasoning[:300] for s in events], strict=True)
-    except Exception as exc:
-      problems.append(
-        {"stage": "tags", "first_step": events[0].step, "error": type(exc).__name__}
-      )
+    if retry_from is not None:
+      tags = [prior_tags[s.step] for s in events]
+    else:
+      tags = [[] for _ in events]
+      try:
+        tags = await tagger.run([s.reasoning[:300] for s in events], strict=True)
+      except Exception as exc:
+        problems.append(
+          {"stage": "tags", "first_step": events[0].step, "error": type(exc).__name__}
+        )
     records = []
     for s, row in zip(events, tags, strict=True):
       stage = timeline["by_step"][str(s.step)]
@@ -174,6 +212,7 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
             for name, stage_record in timeline["stages"].items()
             if stage_record["verified_step"] == s.step
           ],
+          "observer": observer_summary(progress, s.step) if progress else None,
           "saved_batches": sum(
             1 for b in progress.get("batches", []) if b["verified_step"] <= s.step
           ),
@@ -183,6 +222,8 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
           ),
         }
       )
+    if retry_from is not None and events[0].step not in retry_windows:
+      continue
     try:
       result = await detector.study_issues(records)
     except Exception as exc:
@@ -228,6 +269,12 @@ async def detect(run: AgentRun, progress: dict, debrief: dict) -> dict:
           item
           | {"stage": timeline["by_step"][str(event.step)], "evidence": evidence(event)}
         )
+  if retry_from is not None:
+    return retry_from | {
+      "issues": sorted(proposals, key=lambda item: min(item["steps"])),
+      "review_gaps": problems,
+      "retried_issue_windows": sorted(retry_windows),
+    }
   return {
     "run_id": run.id,
     "timeline": timeline,

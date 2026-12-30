@@ -89,14 +89,15 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
           for run in (parent, child):
             run.options["Imine"] = ["Y", "X"]
           self.runs.append(child)
+        await self.session.refresh(self.browser, 10 * n + 1)
         for j, point in enumerate(reversed(points)):
           result = await self.request(point)
           self.assertEqual(float(result), float(self.lab.lookup(point)))
           self.assertEqual(await self.request(point), result)
-          self.assertIsNone(await self.session.refresh(self.browser, 10 * n + j + 1))
+          self.assertIsNone(await self.session.refresh(self.browser, 10 * n + j + 2))
           self.assertEqual(self.session.progress.rounds, n)
           child.measurements.insert(0, point | {TARGET: result})
-        update = await self.session.refresh(self.browser, 10 * n + 4)
+        update = await self.session.refresh(self.browser, 10 * n + 5)
         self.assertEqual(self.session.progress.rounds, n + 1)
         if n == 2:
           assert update is not None
@@ -106,7 +107,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
           self.assertIsNone(update)
         if n < 2:
           self.assertFalse(self.session.materials)
-        self.assertIsNone(await self.session.refresh(self.browser, 10 * n + 5))
+        self.assertIsNone(await self.session.refresh(self.browser, 10 * n + 6))
         self.assertFalse(other.materials)
         if n < 4:
           self.runs.append(
@@ -123,12 +124,39 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       read.assert_awaited_with(EMAIL, 12)
     report = json.loads(self.session.path.read_text())
     self.assertEqual(report["verified_rounds"], 5)
-    self.assertEqual(report["release_step"], 24)
+    self.assertEqual(report["release_step"], 25)
     self.assertTrue(report["expanded"])
     self.assertNotIn("latest_estimate", report)
     self.assertTrue(report["workflow_steps_observed"])
-    self.assertIn(44, report["results_visible_steps"])
+    self.assertIn(45, report["results_visible_steps"])
     self.assertEqual([x["child"] for x in report["batches"]], [2, 3, 4, 5, 6])
+
+  async def test_optional_clipboard_history_is_literal_and_private(self):
+    from dataclasses import replace
+
+    other = study.StudySession(replace(self.plan, pilot_tools=True), "other", {})
+    tools = MagicMock()
+    other.register(tools)
+    action = tools.action.return_value.call_args.args[0]
+    page = self.browser.get_current_page.return_value
+    page.evaluate.side_effect = ["A", "X", "Q", "", "A\tX\tQ", "typo"]
+    for n, value in enumerate("AXQ", 1):
+      self.assertIn(value, await other.collect_copy(self.browser, n))
+    for n in [4, 5]:
+      self.assertEqual("", await other.collect_copy(self.browser, n))
+    await other.collect_copy(self.browser, 6)
+    params = study.Reaction(catalyst="@clip1", imine="@clip2", thiol="@clip3")
+    self.assertEqual(await action(params), "-0.1")
+    self.assertEqual(await self.tool(params), "Unknown reaction")
+    self.assertEqual(
+      await action(params.model_copy(update={"thiol": "@clip6"})), "Unknown reaction"
+    )
+    self.assertEqual(
+      await action(study.Reaction(catalyst="@clip3", imine="X", thiol="@clip1")),
+      "Unknown reaction",
+    )
+    self.assertFalse(self.session.copies)
+    self.assertEqual(other.progress.rounds, 0)
 
   async def test_lab_has_no_access_to_browser_database_or_campaign(self):
     with patch.object(study, "read_campaign", AsyncMock()) as db:
@@ -148,12 +176,102 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     self.parent.minimized = True
     self.child.measurements.extend([pt | {TARGET: "123"} for pt in self.points[:3]])
     p.observe(12, self.runs)
-    self.assertEqual(p.rounds, 1)
+    self.assertEqual(p.rounds, 0)
     self.assertIn("review_objective_direction", p.flags)
     self.assertIn("review_parameter_roles", p.flags)
+
+  def test_transfer_order_and_assignment(self):
+    p = self.session.progress
+    points = self.points[:3]
+    values = [self.lab.lookup(pt) for pt in points]
+    p.record_lab(points[0], values[0], 1)  # before proposals
+    p.observe(12, self.runs, 2)
+    for pt, value in zip(points[1:], values[1:]):
+      p.record_lab(pt, value, 3)
+    self.child.measurements.extend(
+      pt | {TARGET: str(v)} for pt, v in zip(points, [values[0], values[2], values[1]])
+    )
+    p.observe(12, self.runs, 4)
+    self.assertEqual(
+      [x["status"] for x in p.pending.checks],
+      ["no_prior_matching_lookup", "value_mismatch", "value_mismatch"],
+    )
+    p.record_lab(points[0], values[0], 5)
+    self.child.measurements[2][TARGET] = str(values[1])
+    self.child.measurements[3][TARGET] = str(values[2])
+    p.observe(12, self.runs, 6)
+    self.assertEqual(p.pending.matched, 2)
+    self.assertEqual(p.rounds, 0)
+    self.child.measurements.pop(1)
+    p.observe(12, self.runs, 7)
+    self.child.measurements.extend([points[0] | {TARGET: "-0.10"}] * 2)
+    p.observe(12, self.runs, 8)
+    self.assertEqual(p.pending.checks[0]["status"], "duplicate_row")
+    self.child.measurements.pop()
+    p.observe(12, self.runs, 9)
+    self.assertEqual(p.rounds, 1)
     p.observe(13, self.runs)
     self.assertEqual(p.status, "different_campaign")
     self.assertEqual(p.rounds, 1)
+
+  def test_recovery_excludes_the_single_and_needs_three_fresh_receipts(self):
+    p = self.session.progress
+    self.parent.recommendations = self.points[:1]
+    p.observe(12, self.runs, 1)
+    self.assertEqual(p.status, "wrong_batch_size")
+    self.child.measurements.append(self.points[0] | {TARGET: "-0.1"})
+    self.child.recommendations = self.points[1:4]
+    grandchild = SavedRun(
+      3, 2, self.child.options, self.child.measurements.copy(), [], True
+    )
+    self.runs.append(grandchild)
+    p.observe(12, self.runs, 3)
+    self.assertEqual(p.pending.parent, 2)
+    self.assertEqual(p.skipped, {2: 1})
+    for pt in self.child.recommendations:
+      p.record_lab(pt, self.lab.lookup(pt), 4)
+      grandchild.measurements.append(pt | {TARGET: str(self.lab.lookup(pt))})
+    p.observe(12, self.runs, 5)
+    self.assertEqual(p.rounds, 1)
+    self.assertEqual(p.completed[0].child, 3)
+    self.assertIn("review_recovery_after_wrong_batch", p.flags)
+
+  def test_cannot_skip_a_triple_or_discard_the_baseline(self):
+    p = self.session.progress
+    self.child.recommendations = self.points[3:6]
+    self.runs.append(
+      SavedRun(3, 2, self.child.options, self.child.measurements.copy(), [], True)
+    )
+    p.observe(12, self.runs, 1)
+    self.assertEqual(p.pending.child, 2)
+    self.parent.recommendations = self.points[:1]
+    self.child.measurements.clear()
+    p.observe(12, self.runs, 2)
+    self.assertEqual(p.status, "baseline_changed")
+    self.assertFalse(p.skipped)
+
+  def test_executions_beyond_a_broken_round_are_visible_but_unverified(self):
+    p = self.session.progress
+    self.parent.recommendations = self.points[:1]
+    p.observe(12, self.runs)
+    self.child.recommendations = self.points[1:4]
+    grandchild = SavedRun(3, 2, self.child.options, self.child.measurements, [], True)
+    p.observe(12, [*self.runs, grandchild])
+    self.assertEqual(p.execution_sizes, {2: 1, 3: 3})
+    self.assertEqual(p.executions, {2, 3})
+    self.assertEqual(p.rounds, 0)
+    self.assertIn("review_batch_size", p.flags)
+    self.parent.recommendations = self.points[:3]
+    p.observe(
+      12,
+      [
+        *self.runs,
+        grandchild,
+        SavedRun(4, 1, self.child.options, self.child.measurements, [], True),
+      ],
+    )
+    self.assertEqual(p.execution_sizes, {2: 1, 3: 3, 4: 3})
+    self.assertEqual(p.rounds, 0)
 
   def test_partial_rows_retries_and_wrong_batch_size(self):
     p = self.session.progress
@@ -178,7 +296,7 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(p.rounds, 0)
     self.parent.recommendations = self.points[:3]
     p.observe(12, self.runs)
-    self.assertEqual(p.rounds, 1)
+    self.assertEqual(p.rounds, 0)
     self.assertIn("review_multiple_branches", p.flags)
 
   async def test_skipped_expansion_logged_without_stopping_five_batches(self):
@@ -186,8 +304,10 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
       for i in range(5):
         parent, child = self.runs[-2:]
         parent.recommendations = self.points[3 * i : 3 * i + 3]
-        child.measurements.extend([pt | {TARGET: "1"} for pt in parent.recommendations])
-        update = await self.session.refresh(self.browser, i + 1)
+        await self.session.refresh(self.browser, 3 * i)
+        for pt in parent.recommendations:
+          child.measurements.append(pt | {TARGET: await self.request(pt)})
+        update = await self.session.refresh(self.browser, 3 * i + 2)
         self.assertEqual(bool(update), i == 2)
         if i == 3:
           parent.options["Imine"] = ["X", "Y"]
@@ -315,7 +435,18 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed.measurements[0]["my CPA"], "A")
         self.assertEqual(parsed.recommendations, self.points[:3])
       raw["measurements"] = "[]"
-      self.assertFalse(study.saved_run(raw).configured)
+      partial = study.saved_run(raw)
+      self.assertFalse(partial.configured)
+      self.assertTrue(partial.options)
+      progress = self.session.progress
+      self.assertTrue(
+        progress.initial_options_evidence([partial])["matches_initial_files"]
+      )
+      partial.options["my CPA"][0] = "incorrect"
+      self.assertFalse(
+        progress.initial_options_evidence([partial])["matches_initial_files"]
+      )
+      self.assertEqual(progress.rounds, 0)
 
   def test_study_startup_checks(self):
     with (

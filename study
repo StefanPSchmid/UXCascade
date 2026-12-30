@@ -1,0 +1,28 @@
+#!/bin/bash
+# Run from the UXCascade checkout. The webapp is its sibling.
+set -eu
+cd "$(dirname "$0")/backend"
+
+if [ "${1:-}" = start ]; then
+  if [ "$#" -ne 1 ]; then
+    echo "Usage: ./study start" >&2
+    exit 2
+  fi
+  # Docker Desktop on macOS may be installed without a CLI symlink.
+  export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
+  if ! docker info >/dev/null 2>&1; then
+    echo "Start Docker Desktop and wait for the engine, then retry ./study start." >&2
+    exit 1
+  fi
+  docker start currybo-db uxcascade-db-1 uxcascade-minio-1
+  if [ ! -d ../output/currybo-denmark/initial ]; then
+    uv run --locked python prepare_currybo.py
+  fi
+  cd ../../currybo-webapp
+  source .venv/bin/activate
+  exec npm run dev:study -- --port 3000
+fi
+
+export ANONYMIZED_TELEMETRY=false BROWSER_USE_CLOUD_SYNC=false BROWSER_USE_VERSION_CHECK=false
+export LLM_PROVIDER=ollama LLM_MODEL=qwen3.5:9b
+exec uv run --locked python -u study.py "$@"

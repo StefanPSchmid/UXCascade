@@ -40,6 +40,7 @@ from app.domain.value_objects.persona import TraitConfig
 from app.infrastructure.currybo_login import START_PAGES, sign_in
 from app.infrastructure.currybo_study import Study, StudyError, check_study_mode
 from app.infrastructure.event_bus import IWebSocketManager
+from app.infrastructure.mistral import FLASH, MISTRAL_URL, DirectMistral
 from app.infrastructure.orchestration.simulation_runner import SimulationRunner
 from app.infrastructure.simulation_models import (
   DEFAULT_MODELS,
@@ -87,6 +88,8 @@ class ExperimentConfig(BaseModel):
   local_currybo_login: bool = False
   entry_mode: EntryMode = "choice"
   denmark_lab_update_file: Text | None = None
+  pilot_tools: bool = False
+  wait_for_idle: bool = False
   study_history_items: int | None = Field(default=None, ge=6)
   _profiles: dict[str, str] = PrivateAttr(default_factory=dict)
   _debrief: str = PrivateAttr(default="")
@@ -99,7 +102,12 @@ class ExperimentConfig(BaseModel):
 
   @classmethod
   def from_file(
-    cls, path: Path, *, provider: str | None = None, model: str | None = None
+    cls,
+    path: Path,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    persona: str | None = None,
   ):
     """Resolve the brief and initial file list once, relative to the YAML."""
     plan = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -109,6 +117,8 @@ class ExperimentConfig(BaseModel):
       plan["provider"] = provider
     if model:
       plan["model"] = model
+    if persona is not None and "personas_file" not in plan:
+      raise ValueError("Selecting a persona requires a personas_file")
     descriptions = {}
     if "personas_file" in plan or "profiles" in plan:
       if "traits" in plan:
@@ -128,6 +138,10 @@ class ExperimentConfig(BaseModel):
       )
       if len(set(selected)) != len(selected) or not set(selected) <= profiles.keys():
         raise ValueError("Choose distinct named researcher profiles")
+      if persona is not None:
+        if persona not in selected:
+          raise ValueError(f"Choose a study persona from {', '.join(selected)}")
+        selected = [persona]
       descriptions = {name: profiles[name].description() for name in selected}
       plan["traits"] = {"researcher_profile": list(descriptions.values())}
     debrief = plan.pop("debrief_file", None)
@@ -156,6 +170,11 @@ class ExperimentConfig(BaseModel):
       if name in config._files:
         raise ValueError("Initial files must have unique filenames")
       config._files[name] = read_input(path.parent, relative)
+    if config.pilot_tools and (
+      config.entry_mode not in ("choice", "clipboard")
+      or not config.denmark_lab_update_file
+    ):
+      raise ValueError("Pilot tools require a clipboard-enabled reaction study")
     if config.denmark_lab_update_file:
       if not config.local_currybo_login or not files:
         raise ValueError("The study lab requires local sign-in and initial files")
@@ -199,6 +218,8 @@ class ExperimentConfig(BaseModel):
       directory,
       str(self.target_url),
       self.study_history_items,
+      pilot_tools=self.pilot_tools,
+      wait_for_idle=self.wait_for_idle,
     )
 
   @property
@@ -326,8 +347,21 @@ async def execute(
       from app.infrastructure.browser_adapter import STUDY_CONTROLS
 
       manifest.update(
-        workflow_version=2,
-        browser_controls=sorted(STUDY_CONTROLS | {"hover"}),
+        workflow_version=4,
+        study_reviewer=FLASH
+        if config.provider == "compatible"
+        and config.model == FLASH
+        and settings.COMPATIBLE_BASE_URL.rstrip("/") == MISTRAL_URL
+        else "local",
+        browser_controls=sorted(
+          (STUDY_CONTROLS - {"close"})
+          | {"close_browser_tab", "hover", "write_note", "read_notes"}
+          | (
+            {"read_clipboard"}
+            if config.entry_mode in ("choice", "clipboard")
+            else set()
+          )
+        ),
         laboratory="single_reaction",
         history_limit=study.history_items,
       )
@@ -352,6 +386,8 @@ async def execute(
     llm = BrowserUseAdapter._make_llm(
       SimulationAgent.TEMPERATURE, provider=config.provider, model=config.model
     )
+    if isinstance(llm, DirectMistral):
+      llm.usage_file = directory / "usage.jsonl"
     # browser-use omits sampling temperature for OpenAI reasoning models.
     reasoning = getattr(llm, "reasoning_models", None) or []
     uses_effort = any(name.lower() in config.model.lower() for name in reasoning)
@@ -415,6 +451,8 @@ async def execute(
             json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
           )
           summary["verified_rounds"] = progress.get("verified_rounds")
+          summary["skipped_executions"] = progress.get("skipped_executions", {})
+          summary["proposal_counts"] = progress.get("proposal_counts", {})
           summary["interpretation_requires_review"] = True
           summary["workflow_steps_observed"] = progress.get(
             "workflow_steps_observed", False

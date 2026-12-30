@@ -31,6 +31,7 @@ class PreviewAgent(BaseAgent):
   )
 
   def __init__(self, browser_port: BrowserPort) -> None:
+    super().__init__()
     self._browser = browser_port
 
   async def run(

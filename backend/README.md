@@ -55,6 +55,122 @@ Sonnet and Haiku models, and supply `ANTHROPIC_API_KEY`.
 
 Run the offline provider tests with `uv run python -m unittest discover -s tests`.
 
+### Run the CurryBO study on your Mac
+
+Run these commands from the **UXCascade repository root**. This launcher
+uses the existing Mac setup with Docker Desktop, Ollama and the sibling
+`currybo-webapp` checkout on `ux-agent-testing`. It expects the existing
+`currybo-db`, `uxcascade-db-1` and `uxcascade-minio-1` containers, migrated
+databases, local test login, and the webapp's Python and Node dependencies.
+
+1. Open Docker Desktop. Start Ollama only for local runs. In terminal 1, run `./study start` and
+   leave it open. Wait for Next.js to say Ready. If the study site is
+   already running on port 3000, use that session.
+2. In terminal 2, use `./study run --dry-run` to preview the plan offline.
+   Add `--dry-run` to any run command below to verify the number of sessions.
+3. Choose **one** command. Each live invocation starts fresh sessions.
+
+| Command | Scope |
+|---|---|
+| `./study run` | One experimental chemist, one repetition, up to 200 browser steps, then Flash review |
+| `./study run --steps 20 --browser-only` | Same task, up to 20 steps, postpone review |
+| `./study run --local --steps 20` | Local Qwen for both browsing and review, no paid API |
+| `./study run --persona "Computational chemist"` | One of the [configured profiles](experiments/currybo-study.yaml) |
+| `./study run --all --repetitions 2` | Four personas twice each, eight sequential sessions |
+
+### Optional pilot conditions
+
+`./study run --pilot-tools --task-card` keeps the same website and changes
+two independent study conditions. Both are opt-in. The first adds file headers
+and row counts, removes the next-page action example from file previews and
+asks for a general self-check. Explicit page copies yield literal clipboard
+references that can be used in any lab input. The agent still has to find and
+copy each value and decide which argument receives it. The lab does no
+proposal matching or auto-correction. The second appends the editable
+[task card](experiments/currybo-study/task-card.md) to the goal. Confirm it
+still matches the brief before changing the task. Compare the actual prompts in
+the run folder. Set `pilot_tools: true` in a custom YAML for the first option.
+
+An independent opt-in flag, `--wait-for-idle` (`wait_for_idle: true` in YAML),
+adds up to 10 seconds after the normal settling interval for visible buttons
+with loading or busy indicators. The observer records the extra time and
+status in `browser_context` under `idle_wait`. A timeout or navigation lets
+the session continue. This does not retry an action or check any result.
+It changes exposure to transient screens. Keep it fixed for a study cohort
+and leave it off when testing interaction during loading.
+
+The study action `close_browser_tab` closes the requested tab. Closing the
+last tab opens a fresh study home page and marks the action as a technical
+event. A dialog still requires an interaction with the page. Unsaved work can
+be lost. The recording retains the original action and outcome.
+
+Before testing, run `uv run --locked python study_previews.py` from
+`backend`. The offline check covers both light and dark local previews
+for the study structures. With the server stopped, `--repair` uses the
+webapp's own Python renderer to populate missing files and replace cached
+error placeholders. It leaves working drawings and source molecules
+untouched. Use the same cache condition for both study groups. A renderable
+image alone cannot establish chemical accuracy.
+
+The default browser uses **paid Mistral 5 Flash**. It sends task text,
+page contents and screenshots to Mistral. Set `COMPATIBLE_BASE_URL=https://api.mistral.ai/v1`
+and `COMPATIBLE_API_KEY` in the ignored `backend/.env` for this route.
+Use study data only. Flash studies now produce **two ranked predictions**
+about people. One describes likely difficulties. The other lists changes
+researchers may request, including improvements to successful interactions.
+
+### Reviewing saved Flash recordings
+
+From the repository root, substitute the printed experiment IDs. These
+commands never launch a browser. Keep MinIO available until local screenshots
+have been archived. Missing Flash calls use paid credits.
+
+```sh
+./study review <experiment-id>
+./study predict <experiment-id> <another-experiment-id>
+./study predict --cached-only <experiment-id> <another-experiment-id>
+```
+
+The first command also runs automatically after a new Flash session unless
+you use `--browser-only`. Open `output/experiments/<experiment-id>/predictions/feedback.html`
+or `feedback.md`. The second command combines recordings under
+`output/feedback/<group>/`. Use the same order to reuse a group. Only group
+comparable sessions for a study. The predictions are per recording before
+ranking. Add `--cached-only` to prevent API calls and stop if any matching
+response is unavailable. Open **Evidence** to inspect the original screens or the footer to
+replay a recording. Prior reviews at the experiment root are preserved.
+
+The [prompts](experiments/currybo-study/prediction/) are separate from
+the browser. Flash selects up to ten pre-action screens from the action
+index per task phase, split when the scope update is released. Two fresh
+requests see the same screens, task and persona. Neither sees the other
+predictions, actor reasoning, progress scores or the old reports. They may
+return no items. Each cites only selected screens. The two ranking calls
+independently group equivalent proposals and select up to eight examples
+per list by likely human relevance and consequence. The ranking calls see
+the candidates and evidence descriptions, not the screenshots. Check the
+source images before accepting claims. A sample can miss important views.
+
+An incomplete recording, observer gap or unreviewed phase excludes that
+record from ranking. The audit retains the reason, raw predictions, rejected
+citations and image references. `predictions/<run-id>/` contains hashed
+request/response files, usage logs and a replay. Ranking files and usage
+sit beside the two tables. Re-running with unchanged inputs reuses cached
+responses. Changing recorded inputs or reviewer prompts can incur new charges.
+Freeze the full predictions JSON and referenced files for a study.
+
+The launcher honors the saved review provider. Ollama and older local
+manifests retain the original text pipeline and `recommendations.md`.
+The separate `review_study.py` command below can reproduce that earlier
+text-based method on compatible recordings.
+
+Exit code 3 means the recording finished but at least one session did
+not complete the workflow. The launcher still reviews that recording.
+For partial recordings choose `--steps` in advance. Interrupting the
+browser with Ctrl+C can prevent export, and browser runs cannot resume.
+After the run, Ctrl+C in terminal 1 stops the webapp. Docker containers
+remain available for later review.
+
 ### Run a standalone experiment
 
 From `UXCascade/backend`, check the [sample](experiments/currybo.yaml) offline.
@@ -137,8 +253,11 @@ Use trusted YAML. `initial_files` is an explicit list of relative paths to
 UTF-8 TSV, CSV or text files with unique filenames. The agent receives only
 filenames and can request their contents. Experiments preserve the resolved
 goal, entry mode and file hashes in the manifest, with copies in `inputs/`.
-The private clipboard replaces the Clipboard API in the study tab on the
-target origin. It resets on a full page load. Copy again if necessary.
+The private clipboard replaces the Clipboard API in the disposable profile on the
+target origin. With clipboard entry enabled, tabs share text across page loads.
+The actor can inspect copied text with read_clipboard and keep its own session
+notes with write_note and read_notes. Neither tool extracts reaction data or
+checks answers. The research trace retains these actions.
 Keep the [evaluation rules](experiments/currybo-study/evaluation.md) and
 [scope update](experiments/currybo-study/after-round-3.md) out of the initial files.
 Release the update only after verifying round three.
@@ -206,18 +325,30 @@ only the 1,075 reactions in `denmark_options.csv`. The 1,720 other rows in
 `denmark_full.csv` are excluded. No login, active batch, recommendation or configuration
 is required for lookup. Only the materials are released in stages.
 
-The read-only observer tracks a saved campaign, rendered form, settings,
-three-point executions, populated row increases on one branch, expansion and
-results panel visibility. Three completed batches release the follow-up once.
-The workflow counter ignores numerical results, objective direction and
-exact column names. A skipped expansion leaves its own milestone open.
+The read-only observer checks saved initial option sets against the supplied
+structures and records counts even before the first measurement is entered.
+These facts are visible only in the research trace and reviewer inputs. It also
+tracks a saved campaign, rendered form, settings,
+three-point executions, lab transfers on one branch, expansion and results
+panel visibility. Each of three distinct recommended reactions must have a
+successful lab lookup after the proposals appeared and before the matching
+saved row. The three new rows may be reordered. Numeric equivalents such as
+0.10 and 0.1 match. A wrong value, wrong reaction, duplicate or unrelated row
+cannot complete the batch. Three verified rounds release the follow-up once.
+The observer never scores the optimum or sends correction hints. A skipped expansion leaves its own milestone open.
 Potential misunderstandings are review flags. See the [rubric](experiments/currybo-study/evaluation.md).
 
 Inspect `output/experiments/<experiment-id>/<run-id>.progress.json` for
-`verified_rounds` (observed batches), `results_visible_steps`, `review_flags`,
+`verified_rounds` (verified transfers in groups of three), `results_visible_steps`, `review_flags`,
 `observer_gaps` and `workflow_steps_observed`. The latter is a screening
 marker pending human review of the actions and final explanation. Keep
-earlier runs without `workflow_version: 2` separate from current results.
+earlier runs without `workflow_version: 4` separate from current results.
+Version 4 records proposal counts and can follow a single branch past a
+wrong-size execution once a subsequent execution is visible. It checks that
+the prior complete rows remain present. Excluded executions appear under
+`skipped_executions`. They earn no credit, and later batches require their own
+lookups. The observer never skips an incomplete three-proposal batch. Report
+recovered completions separately from exact five-execution completions.
 
 #### Configuring the experiment
 
@@ -391,16 +522,18 @@ For comparisons, interleave profile order across plans, use the same release and
 
 The runner uses the existing persona matrix with one composite trait per profile. It stores the resolved profiles in the manifest, opening instructions in `<run-id>.prompts.json` and a frozen copy of [the debrief](experiments/currybo-study/debrief.md) under `review_inputs/`.
 The browser never receives analyst questions. After a run, use the experiment UUID printed by the CLI.
+The following two commands set the local fallback. For new Flash studies the
+saved reviewer takes precedence and missing reviews use paid Mistral calls.
 
 ```bash
 LLM_PROVIDER=ollama LLM_MODEL=qwen3.5:9b uv run --locked python review_study.py <experiment-uuid>
 ```
 
-This separate local inference reads actions, outcomes and errors in windows of up to twelve steps, split at the scope update.
+This separate review reads actions, outcomes and errors in windows of up to twelve steps, split at the scope update.
 Review `<run-id>.debrief.json` as a reconstruction from text. The reviewer may be different from the actor.
 It has no image input. It cannot verify chemical drawings or prove a feature is missing.
 The evidence for those questions is in the recorded screens and requires human inspection.
-A debrief uses the local model digest and temperature zero. Its failure leaves browser traces intact.
+Local reviews use temperature zero. Flash requires temperature 1.0 under its default reasoning settings. The manifest records the hosted model ID or local model configuration. Only local reviews record a weights digest. Its failure leaves browser traces intact.
 
 Study runs allow unlisted element IDs and inappropriate text targets. The
 browser can reject an invalid action during execution. The trace retains the
@@ -409,7 +542,7 @@ apply. Use `study_history_items` only to replicate a capped configuration.
 The step budget, one action per snapshot and the separate retrospective
 review windows are independent of actor history.
 
-The study exposes navigation on the configured origin, Back, wait, tabs,
+The study permits direct navigation and links to CurryBO pages and docs on the configured origin. Internal API and source URLs are excluded. It exposes Back, wait, tabs,
 keyboard input, hover, screenshot and page search in addition to form controls.
 Keep the restricted materials and lab tools. Arbitrary JS, external search
 and filesystem access are outside the study. Observation-only and simple
@@ -429,6 +562,12 @@ From `backend`, after a study run, run the following command using its UUID.
 ```bash
 LLM_PROVIDER=ollama LLM_MODEL=qwen3.5:9b uv run --locked python review_study.py <experiment-uuid> --detect --archive
 ```
+
+If an issue request fails, preserve any existing shortlist and adjudication
+files separately before using `review_study.py <experiment-uuid> --retry-issues --archive`.
+Only failed response windows are submitted again. Invalid citations remain
+flagged. Rebuild recommendations from the revised findings. Flash review requests
+can use up to 16,384 output tokens each, including reasoning.
 
 The optional `--archive` flag includes detection and copies the original screenshots
 from local MinIO. For a text-only review omit that flag and retain `--detect`.
@@ -475,7 +614,7 @@ window and are joined back to the original step IDs.
 
 ### From recorded episodes to proposed changes
 
-Run the following command after the local review finishes. Each aggregation
+Run the following command after the review finishes. Each aggregation
 covers one experiment with a common task, budget and model configuration.
 
 ```bash

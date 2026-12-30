@@ -56,6 +56,7 @@ def instructions(files: dict[str, Path], mode: EntryMode) -> str:
   if not files:
     return ""
   lines = [
+    "You can append text with write_note and retrieve your own notes with read_notes.",
     "Available study files: " + ", ".join(files) + ".",
     "Files are ready to use. Optional read_material(filename, page) previews 10 TSV rows at a time starting at page 1. Previewing a file does not enter it into the website.",
   ]
@@ -65,7 +66,7 @@ def instructions(files: dict[str, Path], mode: EntryMode) -> str:
     lines.append("Enter each cell manually. No bulk transfers are available.")
   if mode in ("choice", "clipboard"):
     lines.append(
-      "You may copy_material to the session clipboard and use paste_material on a numbered text field or use the site's paste control."
+      "You may copy_material to the session clipboard and use paste_material on a numbered text field or use the site's paste control. read_clipboard shows text copied in this session across tabs."
     )
   if mode in ("choice", "upload"):
     lines.append("You may use upload_material on a numbered file input.")
@@ -88,22 +89,88 @@ class UploadChoice(FileChoice, FieldChoice):
   pass
 
 
-# Localize the Clipboard API to this tab. The site's own paste button reads
-# navigator.clipboard.readText(). Avoid reading or changing the OS clipboard.
-def clipboard_script(origin: str, mode: EntryMode) -> str:
+# All tabs in this disposable browser profile share a private clipboard.
+def clipboard_script(
+  origin: str, mode: EntryMode, key: str, *, history: bool = False
+) -> str:
   enabled = mode in ("clipboard", "choice")
-  return """
+  return (
+    """
   (() => {
-    if (location.origin !== ORIGIN || window !== window.top) return;
-    let text = '';
+    if (location.origin !== ORIGIN || window !== window.top || window.__uxStudyClipboard) return;
+    const key = KEY;
     const clipboard = Object.freeze({
-      readText: async () => text,
-      writeText: async value => { if (ENABLED) text = String(value); }
+      readText: async () => ENABLED ? (localStorage.getItem(key) || '') : '',
+      writeText: async value => { if (ENABLED) localStorage.setItem(key, String(value)); }
     });
-    Object.defineProperty(navigator, 'clipboard', {value: clipboard});
+    // Keep only explicit copies. File transfers bypass the history.
+    let copied = '';
+    const pageClipboard = !HISTORY ? clipboard : Object.freeze({
+      readText: clipboard.readText,
+      writeText: async value => {
+        await clipboard.writeText(value);
+        if (ENABLED) copied = String(value);
+      }
+    });
+    if (HISTORY) Object.defineProperty(window, '__uxTakeCopy', {
+      value: () => { const value = copied; copied = ''; return value; }
+    });
+    Object.defineProperty(navigator, 'clipboard', {value: pageClipboard});
     Object.defineProperty(window, '__uxStudyClipboard', {value: clipboard});
+    for (const type of ['copy','cut','paste']) {
+      document.addEventListener(type, event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!ENABLED) return;
+        const field = document.activeElement;
+        if (type === 'paste') {
+          const text = localStorage.getItem(key);
+          if (text) document.execCommand('insertText', false, text);
+          return;
+        }
+        const selected = field?.selectionStart != null
+          ? field.value.slice(field.selectionStart, field.selectionEnd)
+          : window.getSelection()?.toString();
+        if (selected) {
+          pageClipboard.writeText(selected);
+          if (type === 'cut') document.execCommand('delete');
+        }
+      }, true);
+    }
   })();
-  """.replace("ORIGIN", json.dumps(origin)).replace("ENABLED", json.dumps(enabled))
+  """.replace("ORIGIN", json.dumps(origin))
+    .replace("ENABLED", json.dumps(enabled))
+    .replace("HISTORY", json.dumps(history))
+    .replace("KEY", json.dumps(key))
+  )
+
+
+def pilot_instructions(files: dict[str, Path]) -> str:
+  lines = []
+  for name, path in files.items():
+    if name.endswith(".tsv"):
+      rows = path.read_text(encoding="utf-8").splitlines()
+      lines.append(f"{name} · {len(rows) - 1} rows · " + ", ".join(rows[0].split("\t")))
+  lines.append(
+    "Your files are ready for use. Spend your action budget on the task. "
+    "Avoid repeating inspections unless you need new information. "
+    "Before committing an action, compare the visible state with your task requirements, "
+    "including when repeating work. Keep track of what you actually completed. "
+    "If an action appears ineffective, "
+    "check the visible feedback and decide whether to try a different approach. "
+    "When you copy a value on the page, the clipboard history gives it a reference "
+    "such as @clip12. In any measure_reaction field, you can paste a reference "
+    "instead of retyping the exact text. You choose which text goes in each field."
+  )
+  return "\n".join(lines)
+
+
+class Empty(BaseModel):
+  pass
+
+
+class Note(BaseModel):
+  text: str = Field(min_length=1, max_length=4096)
 
 
 def origin_for(url: str) -> str:
@@ -112,10 +179,35 @@ def origin_for(url: str) -> str:
 
 
 def register_material_tools(
-  tools: "Tools", files: dict[str, Path], mode: EntryMode, origin: str
+  tools: "Tools",
+  files: dict[str, Path],
+  mode: EntryMode,
+  origin: str,
+  *,
+  pilot_tools: bool = False,
 ) -> None:
   """Register only named inputs. No action accepts an arbitrary filesystem path."""
   from browser_use import ActionResult
+
+  notes: list[str] = []
+
+  def preview(text: str, label: str):
+    return ActionResult(
+      extracted_content=text,
+      long_term_memory=label,
+      include_extracted_content_only_once=True,
+    )
+
+  @tools.action("Append your own text to your session notes.", param_model=Note)
+  async def write_note(params: Note):
+    if sum(map(len, notes)) + len(params.text) > 16000:
+      return ActionResult(error="Session notes full")
+    notes.append(params.text)
+    return "Note saved"
+
+  @tools.action("Read your notes from this session.", param_model=Empty)
+  async def read_notes(params: Empty):
+    return preview("\n".join(notes) or "No notes", "Read session notes")
 
   def resolve(name: str) -> Path:
     if name not in files:
@@ -134,7 +226,7 @@ def register_material_tools(
       if page > total:
         return ActionResult(error=f"Choose page 1 to {total}")
       label += f", page {page} of {total} ({count} rows)"
-      if page < total:
+      if page < total and not pilot_tools:
         label += ". Next page action: " + json.dumps(
           {"read_material": {"filename": params.filename, "page": page + 1}}
         )
@@ -169,6 +261,20 @@ def register_material_tools(
     return node
 
   if mode in ("choice", "clipboard"):
+
+    @tools.action("Read text copied to the private clipboard.", param_model=Empty)
+    async def read_clipboard(params: Empty, browser_session):
+      page = await browser_session.get_current_page()
+      if page is None:
+        return ActionResult(error="No active page")
+      text = await page.evaluate(
+        """(origin) => {
+        if (location.origin !== origin || !window.__uxStudyClipboard) return '';
+        return window.__uxStudyClipboard.readText();
+      }""",
+        origin,
+      )
+      return preview(text or "Empty clipboard", "Read session clipboard")
 
     @tools.action(
       "Copy a whole study file to the private clipboard.", param_model=FileChoice

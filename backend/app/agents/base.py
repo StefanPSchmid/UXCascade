@@ -3,12 +3,15 @@ from __future__ import annotations
 import re
 from abc import ABC
 from functools import lru_cache
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from anthropic import AsyncAnthropic
 from ollama import AsyncClient
 
 from app.core.config import settings
+
+if TYPE_CHECKING:
+  from app.infrastructure.mistral import DirectMistral
 
 
 @lru_cache(maxsize=1)
@@ -21,6 +24,9 @@ class BaseAgent(ABC):
 
   _client: AsyncAnthropic | None = None
   model: str = "claude-sonnet-4-6"
+
+  def __init__(self, *, study_client: DirectMistral | None = None):
+    self._study_client = study_client
 
   @classmethod
   def _get_client(cls) -> AsyncAnthropic:
@@ -36,6 +42,12 @@ class BaseAgent(ABC):
     max_tokens: int = 4096,
     output_format: Literal["json"] | dict[str, Any] | None = None,
   ) -> str:
+    if self._study_client is not None:
+      if not isinstance(output_format, dict):
+        raise ValueError("The study reviewer requires a structured response schema")
+      return await self._study_client.structured(
+        type(self).__name__, system, user, output_format
+      )
     model = settings.model_for(self.model)
     if settings.LLM_PROVIDER == "ollama":
       reply = await _ollama_client(settings.LLM_BASE_URL).chat(

@@ -1,5 +1,6 @@
 """Offline exercises of browser-use's real serializers with stubbed SDK calls."""
 
+import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -107,6 +108,30 @@ class ApiModelTests(unittest.IsolatedAsyncioTestCase):
         if provider == "openai":
           self.assertNotIn("temperature", request)
           self.assertEqual(request["reasoning_effort"], "low")
+
+  async def test_direct_mistral_reads_text_blocks_from_vision_response(self):
+    with patch.multiple(
+      settings,
+      COMPATIBLE_BASE_URL="https://api.mistral.ai/v1/",
+      COMPATIBLE_API_KEY="test-only",
+      COMPATIBLE_OUTPUT_MODE="schema",
+    ):
+      llm = BrowserUseAdapter._make_llm(
+        1, provider="compatible", model="mistral-5-flash"
+      )
+    with patch.dict(os.environ, MISTRAL_BASE_URL="https://wrong.invalid"):
+      self.assertEqual(llm._get_base_url(), "https://api.mistral.ai/v1")
+    content = [
+      {"type": "thinking", "thinking": []},
+      {"type": "text", "text": '{"color":"blue"}'},
+    ]
+    with patch.object(type(llm), "_post", new_callable=AsyncMock) as post:
+      post.return_value = {"choices": [{"message": {"content": content}}]}
+      self.assertTrue(await check_vision(llm))
+    request = post.await_args.args[0]
+    self.assertEqual(request["response_format"]["type"], "json_schema")
+    self.assertEqual(request["temperature"], 1)
+    self.assertIn("data:image/png;base64,", str(request["messages"]))
 
   async def test_checkpoint_without_native_json_schema(self):
     with patch.multiple(

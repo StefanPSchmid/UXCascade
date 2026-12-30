@@ -35,6 +35,35 @@ def issue(**overrides):
 
 
 class StudyDetectionTests(unittest.IsolatedAsyncioTestCase):
+  async def test_issue_retry_preserves_other_windows_and_all_tags(self):
+    run = recorded([event(i) for i in range(1, 14)])
+    with (
+      patch(
+        "app.agents.study_detection.TaggingAgent.run",
+        AsyncMock(side_effect=[[["browse"]] * 12, [["search"]]]),
+      ) as tagger,
+      patch(
+        "app.agents.study_detection.IssueDetectorAgent.study_issues",
+        AsyncMock(
+          side_effect=[
+            StudyIssues(issues=[issue()]),
+            ValueError("truncated"),
+            StudyIssues(issues=[issue(steps=[13])]),
+          ]
+        ),
+      ) as detector,
+    ):
+      original = await detect(run, {}, {"windows": []})
+      revised = await detect(run, {}, {"windows": []}, retry_from=original)
+      self.assertEqual(len(original["review_gaps"]), 1)
+      self.assertEqual(revised["review_gaps"], [])
+      self.assertEqual(revised["retried_issue_windows"], [13])
+      self.assertEqual(revised["intent_tags"], original["intent_tags"])
+      self.assertEqual([i["steps"] for i in revised["issues"]], [[1], [13]])
+      self.assertEqual(tagger.await_count, 2)
+      self.assertEqual(detector.await_count, 3)
+      self.assertEqual([x["step"] for x in detector.await_args.args[0]], [13])
+
   def test_exposure_requires_evidence(self):
     run = recorded(
       [event(1), event(2, path="/en/campaigns"), event(3, path="/en/campaigns/12")]

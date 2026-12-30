@@ -5,13 +5,20 @@
 Keep engineering pilots separate from study runs. Confirm the five seed values and
 the campaign setup with a chemistry reviewer. Check that the selected CurryBO
 version can run the exact task, including one fixed imine and later expansion.
-Test the measurement service and release timing with a facilitator. Align the
+Test the measurement service and release timing with a facilitator. Use the same
+three-proposal transfer check for both groups. Record when a lookup preceded
+the saved value for each reaction. Release the additional imines only after
+three verified rounds. Keep lookup and verification logs separate from task feedback. Align the
 materials, task, entry permissions and access to experimental results for humans
 and agents. A human-facing measurement interface still needs a pilot. Keep the
 answer file, future scope, model reports and rubric outside participant access.
 
 Choose and record a fixed browser version, viewport, build, interaction language,
 time limit, assistance policy and corresponding agent step budget before the study.
+Record the preview cache state and the task card and clipboard conditions.
+Specify how extra executions and later recoveries will be reported. In
+particular, the displayed estimate may come from the optimization preceding the
+last three measurements. Assess whether participants recognize the distinction.
 Use pilots to choose a budget that permits five full rounds. Do not equate step
 counts with time spent by humans. Use isolated accounts and no hints about the
 route. Record start failures, timeouts and early stops including technical losses.
@@ -20,7 +27,7 @@ Obtain appropriate study approval and consent before collecting participant data
 
 ## Two questions
 
-1. Which agent-predicted problems are also observed among chemists using the original site?
+1. Which predicted difficulties occur for chemists on the original site, and which predicted changes do they independently request?
 2. After implementing a reviewed shortlist, do researchers using the revised site
    show different completion, difficulty, workload and missing feature reports?
 
@@ -32,6 +39,15 @@ randomly assign participants to two concurrently available versions after the
 shortlist is locked. Avoid repeat exposure to the same task.
 
 ## Separate observation from interpretation
+
+Freeze the two prediction lists independently before opening participant
+responses. Match a difficulty by the task, interface cue and likely mistake.
+Match a request by the capability and intended use. A difficulty does not
+corroborate a request for a specific fix. Report human-only themes and
+unmatched predictions separately for each list. Use the same seven axes
+for organizing both lists. Do not require a matching browser failure.
+Randomize or mask rank when matching. Record how many people encountered
+each workflow stage and whether it appeared in the visual sample.
 
 - An observer gives the [opening task](brief.md) and initial files. Release the
   [follow-up](after-round-3.md) only after three verified batches. Ask everyone

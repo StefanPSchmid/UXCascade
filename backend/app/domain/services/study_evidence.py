@@ -112,6 +112,15 @@ def milestones(run: AgentRun, progress: dict) -> dict:
     "results_visible_steps": progress.get("results_visible_steps", []),
     "review_flags": progress.get("review_flags", []),
     "workflow_version": progress.get("workflow_version", 1),
+    "pending_transfers": (progress.get("observations") or [{}])[-1]
+    .get("evidence", {})
+    .get("transfers", []),
+    "executions": len(progress.get("execution_children", [])),
+    **(
+      {"skipped_executions": progress.get("skipped_executions", {})}
+      if progress.get("workflow_version") == 4
+      else {}
+    ),
   }
 
 
@@ -120,6 +129,11 @@ def technical_flag(s: EventSnapshot) -> str | None:
   result = (s.action_result + " " + " ".join(s.errors)).lower()
   if not s.screenshot or s.action.type == "error":
     return "recording_or_inference"
+  if (
+    s.action.type in {"close", "close_browser_tab"}
+    and "fresh tab on the study home page" in result
+  ):
+    return "last_tab_closed"
   if s.action.type == "measure_reaction":
     try:
       # Preserve the ability to read the old labelled pilot responses.

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import secrets
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import browser_use
 from browser_use import ChatAnthropic, ChatGoogle, ChatOllama, ChatOpenAI
@@ -17,6 +20,7 @@ from app.agents.ports import BrowserPort, StepData
 from app.core.config import settings
 from app.domain.value_objects.persona import Persona
 from app.infrastructure.currybo_study import Study, StudySession
+from app.infrastructure.mistral import MISTRAL_URL, DirectMistral
 from app.infrastructure.storage_service import get_storage_service
 from app.infrastructure.study_materials import (
   EntryMode,
@@ -24,12 +28,45 @@ from app.infrastructure.study_materials import (
   clipboard_script,
   instructions,
   origin_for,
+  pilot_instructions,
   register_material_tools,
 )
 
 if TYPE_CHECKING:
   from browser_use.agent.views import AgentOutput
   from browser_use.browser.views import BrowserStateSummary
+
+
+async def _wait_for_idle(session, timeout: float = 10.0) -> dict:
+  """Wait only on visible button feedback. No target, proposal or server checks."""
+  clock = asyncio.get_running_loop().time
+  start = clock()
+  status = "idle"
+  try:
+    async with asyncio.timeout(timeout):
+      page = await session.get_current_page()
+      while (
+        page
+        and await page.evaluate("""() => [...document.querySelectorAll(
+        'button[data-loading]:not([data-loading="false"]),button[aria-busy="true"]'
+      )].some(el => {
+        const box = el.getBoundingClientRect();
+        return el.checkVisibility({opacityProperty: true, visibilityProperty: true})
+          && box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight
+          && box.right > 0 && box.left < innerWidth;
+      }) ? 'busy' : 'idle'""")
+        == "busy"
+      ):
+        status = "settled"
+        await asyncio.sleep(0.2)
+      if not page:
+        status = "unavailable"
+  except TimeoutError:
+    status = "timeout"
+  except Exception:
+    # A navigation can detach the page. Never retry the user's action.
+    status = "unavailable"
+  return {"status": status, "seconds": round(clock() - start, 3)}
 
 
 def _study_action_schema(schema: dict) -> None:
@@ -83,17 +120,84 @@ STUDY_CONTROLS = {
 }
 
 
+# Human-facing routes only. Assets and requests made by the app are unaffected.
+PAGE_PATH = (
+  r"^/(?:en|de|(?:(?:en|de)/)?(?:campaigns(?:/[0-9]+)?|login|pythonLibraries)"
+  r"|docs(?:/[a-zA-Z0-9_-]+)*)?/?$"
+)
+
+
+def _study_page(url: str, origin: str) -> bool:
+  try:
+    path = urlsplit(url).path or "/"
+    return (
+      not path.startswith("//")
+      and origin_for(url) == origin
+      and bool(re.fullmatch(PAGE_PATH, path))
+    )
+  except ValueError:
+    return False
+
+
+def _guard_links(origin: str) -> str:
+  return """(() => {
+    const allowed = new RegExp(PATTERN);
+    const check = e => {
+      const link = e.target.closest?.('a[href]');
+      if (!link) return;
+      const url = new URL(link.href, location.href);
+      if (url.origin !== ORIGIN || !allowed.test(url.pathname)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    document.addEventListener('click',check,true);
+    document.addEventListener('auxclick',check,true);
+  })();""".replace("PATTERN", json.dumps(PAGE_PATH)).replace(
+    "ORIGIN", json.dumps(origin)
+  )
+
+
 def _study_navigation(tools: browser_use.Tools, origin: str) -> None:
   # browser-use's domain check alone would allow another service on localhost.
   nav = tools.registry.registry.actions["navigate"]
   original = nav.function
 
   async def within_site(*, params, **kwargs):
-    if origin_for(str(params.url)) != origin:
+    if not _study_page(str(params.url), origin):
       return browser_use.ActionResult(error="Outside the study site")
     return await original(params=params, **kwargs)
 
   nav.function = within_site
+
+  # The underlying browser action closes an entire tab. Preserve the action,
+  # including the risk of losing an unsaved form. A last-tab close must not
+  # destroy the recording context for all future actions.
+  actions = tools.registry.registry.actions
+  close = actions.pop("close")
+  original_close = close.function
+
+  async def close_browser_tab(*, params, browser_session, **kwargs):
+    tabs = await browser_session.get_tabs()
+    last = len(tabs) == 1 and tabs[0].target_id.endswith(params.tab_id)
+    if last:
+      await browser_session.navigate_to(origin + "/", new_tab=True)
+    result = await original_close(
+      params=params, browser_session=browser_session, **kwargs
+    )
+    if last:
+      result.extracted_content = (
+        result.extracted_content or ""
+      ) + " Opened a fresh tab on the study home page."
+      result.long_term_memory = result.extracted_content
+    return result
+
+  close.name = "close_browser_tab"
+  close.description = (
+    "Close an entire browser tab by its tab ID. Unsaved work in that tab may be lost."
+  )
+  close.function = close_browser_tab
+  actions[close.name] = close
 
   @tools.action("Hover over a numbered element.", param_model=FieldChoice)
   async def hover(params: FieldChoice, browser_session):
@@ -212,6 +316,17 @@ class BrowserUseAdapter(BrowserPort):
       )
     if provider == "compatible":
       prompt_only = settings.COMPATIBLE_OUTPUT_MODE == "prompt"
+      # Mistral 5 returns separate thinking and text blocks. Its native
+      # browser-use adapter extracts text before validating structured actions.
+      if not prompt_only and settings.COMPATIBLE_BASE_URL.rstrip("/") == MISTRAL_URL:
+        return DirectMistral(
+          model=model,
+          temperature=temperature,
+          api_key=settings.COMPATIBLE_API_KEY,
+          base_url=settings.COMPATIBLE_BASE_URL,
+          max_tokens=None,
+          timeout=150,
+        )
       return ChatOpenAI(
         model=model,
         temperature=temperature,
@@ -270,6 +385,8 @@ class BrowserUseAdapter(BrowserPort):
       if not run_id or not self._prepare_session or not materials:
         raise ValueError("A study requires a run, login and materials")
       study = StudySession(self._study, run_id, materials)
+      if self._study.pilot_tools:
+        task += "\n" + pilot_instructions(materials)
       task += "\nmeasure_reaction(catalyst, imine, thiol) returns ΔΔG‡ for one reaction specified by SMILES."
     prompt = json.dumps({"system": behavior_prompt, "task": task}, ensure_ascii=False)
 
@@ -357,6 +474,14 @@ class BrowserUseAdapter(BrowserPort):
         )
       results = agent.state.last_result or []
       if results:
+        if study and pending.action_type in {"click", "send_keys"}:
+          receipt = await study.collect_copy(agent.browser_session, step_count)
+          if receipt:
+            result = results[-1]
+            result.extracted_content = (
+              (result.extracted_content or "") + "\n" + receipt
+            ).strip()
+            result.long_term_memory = result.extracted_content
         pending.action_result = results[-1].extracted_content or ""
         pending.errors.extend(r.error for r in results if r.error)
       await on_step(pending)
@@ -371,6 +496,10 @@ class BrowserUseAdapter(BrowserPort):
         # Give asynchronous app transitions a fixed interval before measuring
         # persisted state. This never repeats an action or checks for a target.
         await asyncio.sleep(self._study.settle_seconds if self._study else 0)
+        if study.study.wait_for_idle:
+          study.context.setdefault(str(step_count), {})[
+            "idle_wait"
+          ] = await _wait_for_idle(agent.browser_session)
       pending = None
       if study:
         update = await study.refresh(agent.browser_session, step_count)
@@ -382,6 +511,7 @@ class BrowserUseAdapter(BrowserPort):
           )
 
     clipboard_tabs: set[str] = set()
+    clipboard_key = "ux-clipboard-" + secrets.token_hex(16)
 
     async def _open_target(agent: browser_use.Agent) -> None:
       if step_count == 0:
@@ -393,6 +523,10 @@ class BrowserUseAdapter(BrowserPort):
             study.email = email
         else:
           await agent.browser_session.navigate_to(url)
+      elif study:
+        current = await agent.browser_session.get_current_page_url()
+        if not _study_page(current, origin_for(url)):
+          await agent.browser_session.navigate_to(url)
       if self._materials:
         # A new tab has a different CDP target. Keep its clipboard private too.
         target = agent.browser_session.agent_focus_target_id
@@ -400,7 +534,13 @@ class BrowserUseAdapter(BrowserPort):
           cdp = await agent.browser_session.get_or_create_cdp_session()
           await cdp.cdp_client.send.Page.addScriptToEvaluateOnNewDocument(
             params={
-              "source": clipboard_script(origin_for(url), self._entry_mode),
+              "source": clipboard_script(
+                origin_for(url),
+                self._entry_mode,
+                clipboard_key,
+                history=bool(self._study and self._study.pilot_tools),
+              )
+              + (_guard_links(origin_for(url)) if study else ""),
               "runImmediately": True,
             },
             session_id=cdp.session_id,
@@ -425,7 +565,13 @@ class BrowserUseAdapter(BrowserPort):
         if name not in allowed:
           tools.exclude_action(name)
       if self._materials:
-        register_material_tools(tools, materials, self._entry_mode, origin_for(url))
+        register_material_tools(
+          tools,
+          materials,
+          self._entry_mode,
+          origin_for(url),
+          pilot_tools=bool(self._study and self._study.pilot_tools),
+        )
       if study:
         _study_navigation(tools, origin_for(url))
         study.register(tools)

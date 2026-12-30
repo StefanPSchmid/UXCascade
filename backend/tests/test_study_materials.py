@@ -13,10 +13,13 @@ from app.agents.simulation_agent import SimulationAgent
 from app.domain.entities.experiment import AgentRun
 from app.domain.value_objects.persona import Persona
 from app.infrastructure.study_materials import (
+  Empty,
   FieldChoice,
+  Note,
   ReadChoice,
   UploadChoice,
   instructions,
+  pilot_instructions,
   register_material_tools,
   snapshot_files,
 )
@@ -111,9 +114,97 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
       )
     return actions
 
+  def test_pilot_summary_only_uses_supplied_headers(self):
+    summary = pilot_instructions({self.data.name: self.data})
+    self.assertIn("Parameter, Target", summary)
+    self.assertIn("@clip", summary)
+    for value in ("-0.123", "unreleased", "campaigns/", "Add Next Measurements"):
+      self.assertNotIn(value, summary)
+
+  async def test_close_browser_tab_preserves_a_recordable_session(self):
+    from app.infrastructure.browser_adapter import _study_navigation
+
+    result = SimpleNamespace(extracted_content="Closed tab", long_term_memory="")
+    original = AsyncMock(return_value=result)
+    tools = MagicMock()
+    actions = {
+      "navigate": SimpleNamespace(function=AsyncMock()),
+      "close": SimpleNamespace(function=original),
+    }
+    tools.registry.registry.actions = actions
+    _study_navigation(tools, "http://localhost:3000")
+    self.assertNotIn("close", actions)
+    close = actions["close_browser_tab"].function
+    browser = AsyncMock()
+    one = SimpleNamespace(target_id="targetABCD")
+    browser.get_tabs.return_value = [one, SimpleNamespace(target_id="other")]
+    params = SimpleNamespace(tab_id="ABCD")
+    await close(params=params, browser_session=browser)
+    browser.navigate_to.assert_not_awaited()
+    browser.get_tabs.return_value = [one]
+    await close(params=SimpleNamespace(tab_id="ZZZZ"), browser_session=browser)
+    browser.navigate_to.assert_not_awaited()
+    result = await close(params=params, browser_session=browser)
+    browser.navigate_to.assert_awaited_once_with("http://localhost:3000/", new_tab=True)
+    self.assertIn("fresh tab", result.extracted_content)
+    self.assertEqual(original.await_count, 3)
+
+  def test_visible_routes_and_no_internal_endpoints(self):
+    from app.infrastructure.browser_adapter import _study_page
+
+    origin = "http://localhost:3000"
+    for path in [
+      "/",
+      "/en",
+      "/de/",
+      "/campaigns",
+      "/de/campaigns/1",
+      "/campaigns/12?tab=results",
+      "/en/campaigns",
+      "/docs/currybo/surrogate/SimpleGP",
+      "/pythonLibraries",
+    ]:
+      self.assertTrue(_study_page(origin + path, origin), path)
+    for path in [
+      "/api/campaigns/7",
+      "/en/api/auth",
+      "/_next/source",
+      "/docs/../api",
+      "/datasets/foo.csv",
+      "/campaigns/%2fapi",
+    ]:
+      self.assertFalse(_study_page(origin + path, origin), path)
+    for target in [
+      "view-source:" + origin + "/en",
+      "http://localhost:3001/en",
+      "https://localhost:3000/en",
+    ]:
+      self.assertFalse(_study_page(target, origin))
+
+  async def test_private_notes_and_clipboard(self):
+    actions = self.tools("choice")
+    await actions["write_note"](Note(text="example"))
+    self.assertEqual(
+      (await actions["read_notes"](Empty())).extracted_content, "example"
+    )
+    self.assertEqual(
+      (await self.tools("choice")["read_notes"](Empty())).extracted_content, "No notes"
+    )
+    browser = AsyncMock()
+    browser.get_current_page.return_value.evaluate.return_value = "copied"
+    self.assertEqual(
+      (await actions["read_clipboard"](Empty(), browser)).extracted_content, "copied"
+    )
+    self.assertTrue(
+      browser.get_current_page.return_value.evaluate.await_args.args[0].startswith("(")
+    )
+    self.assertNotIn("read_clipboard", self.tools("manual"))
+
   async def test_modes_and_single_cell_typing(self):
     manual = self.tools("manual")
-    self.assertEqual(set(manual), {"read_material", "input"})
+    self.assertEqual(
+      set(manual), {"read_material", "input", "write_note", "read_notes"}
+    )
     self.assertEqual(
       await manual["input"].function(params=SimpleNamespace(text="C=O")), "typed"
     )
